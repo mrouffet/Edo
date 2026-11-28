@@ -14,8 +14,10 @@ endfunction()
 
 
 # ===== Window Modules =====
+set(EDO_TEST_WIN_LIST)
+
 ## SDL
-option(EDO_TEST_SDL_OPT "Should fetch SDL for tests" OFF)
+option(EDO_TEST_SDL_OPT "Should fetch and add SDL for tests" OFF)
 if(EDO_TEST_SDL_OPT)
 	EDO_FFIPackage(
 		CMAKE_TARGET		SDL
@@ -24,10 +26,12 @@ if(EDO_TEST_SDL_OPT)
 		PACKAGE_NAME		SDL
 		REPO_FULL_NAME		"SDL"
 	)
+
+set(EDO_TEST_WIN_LIST ${EDO_TEST_WIN_LIST};SDL3)
 endif()
 
 ## GLFW
-option(EDO_TEST_GLFW_OPT "Should fetch GLFW for tests" OFF)
+option(EDO_TEST_GLFW_OPT "Should fetch and add GLFW for tests" OFF)
 if(EDO_TEST_GLFW_OPT)
 	EDO_FFIPackage(
 		CMAKE_TARGET		glfw
@@ -37,10 +41,12 @@ if(EDO_TEST_GLFW_OPT)
 		PACKAGE_VERSION		3.5
 		REPO_FULL_NAME		"GLFW3"
 	)
+
+set(EDO_TEST_WIN_LIST ${EDO_TEST_WIN_LIST};GLFW)
 endif()
 
 ## SFML
-option(EDO_TEST_SFML_OPT "Should fetch SFML for tests" OFF)
+option(EDO_TEST_SFML_OPT "Should fetch and add SFML for tests" OFF)
 if(EDO_TEST_SFML_OPT)
 	EDO_FFIPackage(
 		CMAKE_TARGET		sfml
@@ -49,20 +55,9 @@ if(EDO_TEST_SFML_OPT)
 		PACKAGE_NAME		sfml
 		REPO_FULL_NAME		"SFML"
 	)
-endif()
 
-## Link helper
-function(EDO_LinkTestWindowAPI _target)
-	if(EDO_TEST_GLFW_OPT)
-		target_link_libraries(${_target} PRIVATE glfw)
-	endif()
-	if(EDO_TEST_SFML_OPT)
-		target_link_libraries(${_target} PRIVATE SFML::Window)
-	endif()
-	if(EDO_TEST_SDL_OPT)
-		target_link_libraries(${_target} PRIVATE SDL3::SDL3)
-	endif()
-endfunction()
+set(EDO_TEST_WIN_LIST ${EDO_TEST_WIN_LIST};SFML)
+endif()
 
 
 

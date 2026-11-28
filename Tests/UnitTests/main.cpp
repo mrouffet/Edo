@@ -8,7 +8,9 @@
 int main(int argc, char** argv)
 {
 	edo::Debug::InitDefaultLogger();
+#if defined(EDO_CI)
 	edo::Debug::logger->EnableLevel(edo::LogLevel::Verbose);
+#endif // defined(EDO_CI)
 
 	::testing::InitGoogleTest(&argc, argv);
 

@@ -2,22 +2,23 @@
 
 #define EDO_RHI_UT_TEST_ID 2
 
-#include "RenderTestBase.hpp"
+#include "RenderTest.hpp"
 
 namespace edo::UT::RHI
 {
-	class HelloCubeTest : public RenderTestBase
+	class HelloCubeTest : public RenderTest
 	{
 	public:
-		void InitRender() override final
+		void Init() override final
 		{
 		}
 
-		void LoopRender() override final
+		void Render(rhi::CommandList& _cmd) override final
 		{
+			(void)_cmd;
 		}
 
-		void ShutdownRender() override final
+		void Shutdown() override final
 		{
 		}
 	};

@@ -2,27 +2,28 @@
 
 #define EDO_RHI_UT_TEST_ID 1
 
-#include "RenderTestBase.hpp"
+#include "RenderTest.hpp"
 
 namespace edo::UT::RHI
 {
-	class HelloTriangleTest : public RenderTestBase
+	class HelloTriangleTest : public RenderTest
 	{
 		rhi::Shader vertexSH;
 		rhi::Shader pixelSH;
 
 	public:
-		void InitRender() override final
+		void Init() override final
 		{
 			vertexSH = rhi::Shader::CompileFromSource(device, { L"Resources/Shaders/Passes/HelloTriangle.hlsl", L"mainVS", L"vs_6_5" });
 			pixelSH = rhi::Shader::CompileFromSource(device, { L"Resources/Shaders/Passes/HelloTriangle.hlsl", L"mainPS", L"ps_6_5" });
 		}
 
-		void LoopRender() override final
+		void Render(rhi::CommandList& _cmd) override final
 		{
+			(void)_cmd;
 		}
 
-		void ShutdownRender() override final
+		void Shutdown() override final
 		{
 			pixelSH.Destroy(device);
 			vertexSH.Destroy(device);

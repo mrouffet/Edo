@@ -11,40 +11,40 @@
 #include <edo_maths.hpp>
 using namespace edo;
 
+
 /**
 * Select Graphics API based on CMake Target
 */
-#if EDO_UT_RHI_DX12
+#if EDO_RHI_UT_DX12
 	#define EDO_RHI_DX12 1
-#endif
-#if EDO_UT_RHI_VK
+	#define EDO_RHI_UT_GFX_NAME DX12
+#elif EDO_RHI_UT_VK
 	#define EDO_RHI_VK 1
-#endif
-#if EDO_UT_RHI_GL
+	#define EDO_RHI_UT_GFX_NAME VK
+#elif EDO_RHI_UT_GL
 	#define EDO_RHI_GL 1
-#endif
-#if EDO_UT_RHI_CPU
+	#define EDO_RHI_UT_GFX_NAME GL
+#elif EDO_RHI_UT_CPU
 	#define EDO_RHI_CPU 1
+	#define EDO_RHI_UT_GFX_NAME CPU
+#else
+	#define EDO_RHI_UT_GFX_NAME NONEG
 #endif
 
 
 /**
-* Force define Window API to be used.
-* Required API added to CMake project build tree
-* CMake option can be also used instead
+* Select Window API based on CMake Target
 */
-//#define EDO_RHI_SDL3 0
-//#define EDO_RHI_GLFW 0
-//#define EDO_RHI_SFML 0
+#if EDO_RHI_UT_SDL3
+	#define EDO_RHI_UT_WINDOW_NAME SDL3
+#elif EDO_RHI_UT_GLFW
+	#define EDO_RHI_UT_WINDOW_NAME GLFW
+#elif EDO_RHI_UT_SFML
+	#define EDO_RHI_UT_WINDOW_NAME SFML
+#else
+	#define EDO_RHI_UT_WINDOW_NAME NONEW
+#endif
 
 #include <edo_rhi.hpp>
-
-
-/**
-* Select the one test only to be compiled and run for easier development.
-*/
-#ifndef EDO_RHI_UT_SELECT_TEST
-	#define EDO_RHI_UT_SELECT_TEST -1
-#endif
 
 #endif // EDO_RHI_COMMON_TEST_GUARD
