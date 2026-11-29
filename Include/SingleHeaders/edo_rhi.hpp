@@ -42,6 +42,13 @@
 	#define EDO_THROW(...) {}
 #endif
 
+#if defined(WIN32) || defined(_WIN32) || defined(_WIN64)
+	#define EDO_RHI_PLTF_WIN 1
+#else
+	#define EDO_RHI_PLTF_WIN 0
+#endif
+
+
 /**
 *	Graphics API Selector.
 *	User-defined preprocessor to select API.
@@ -116,6 +123,9 @@ namespace edo::rhi
 #if EDO_RHI_VK
 
 #include <vulkan/vulkan.h>
+#if EDO_RHI_PLTF_WIN
+#include <vulkan/vulkan_win32.h>
+#endif
 
 #define EDO_VK_ASSERT(_vres, _msg)\
 	EDO_ASSERT(_vres == VK_SUCCESS, Edo.RHI.VK, (edo::WStringFormat(_msg) + edo::WStringFormat(L"\tError Code: %1", _vres)));
@@ -160,12 +170,6 @@ namespace edo::rhi
 
 #endif // EDO_RHI_VK
 
-
-#if defined(WIN32) || defined(_WIN32) || defined(_WIN64)
-	#define EDO_RHI_PLTF_WIN 1
-#else
-	#define EDO_RHI_PLTF_WIN 0
-#endif
 
 #ifndef __edo_countof
 #define __edo_countof(_arr) sizeof(_arr) / sizeof(_arr[0])
@@ -2699,7 +2703,7 @@ namespace edo::rhi
 		{
 			//instanceExts.assign(intl::gInstanceExtsBase, intl::gInstanceExtsBase + __edo_countof(intl::gInstanceExtsBase));
 
-			if (!_opts.bForceOffScreenRendering)
+			if (!_opts.bForceOffScreenRenderingOnly)
 			{
 				instanceExts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
 
@@ -2868,9 +2872,10 @@ namespace edo::rhi
 
 	namespace intl
 	{
+		static const float queuePriority = 1.0f;
+
 		std::vector<VkDeviceQueueCreateInfo> QueueFamilyInfo::GenerateCreateInfo() const
 		{
-			static const float queuePriority = 1.0f;
 			std::vector<VkDeviceQueueCreateInfo> queueCreateInfo;
 
 			const QueueInfo* entries = &gfx;
