@@ -13,7 +13,7 @@ namespace edo::UT::RHI
 	{
 	public:
 		virtual void Init() = 0;
-		virtual void Render(rhi::CommandList& _cmd) = 0;
+		virtual void Render(rhi::Command& _cmd) = 0;
 		virtual void Shutdown() = 0;
 
 		void LoopRender();

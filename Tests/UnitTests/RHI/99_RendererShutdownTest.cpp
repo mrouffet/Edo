@@ -8,10 +8,7 @@ namespace edo::UT::RHI
 {
 	TEST(EDO_RHI_TS_NAME, DestroyCommandLists)
 	{
-		for (auto& cmd : cmdLists)
-		{
-			device.DestroyCommandList(cmd);
-		}
+		commands.Destroy(device);
 	}
 
 	TEST(EDO_RHI_TS_NAME, DestroySwapchain)

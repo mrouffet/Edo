@@ -368,19 +368,6 @@ namespace edo::rhi
 		void Destroy();
 
 		void WaitIdle();
-
-		CommandList CreateCommandList();
-		void DestroyCommandList(CommandList& _cmd);
-
-		Pipeline CreatePipeline(const GfxPipelineDesc& _desc);
-		Pipeline CreatePipeline(const CmpPipelineDesc& _desc);
-		void DestroyPipeline(Pipeline& _pip);
-
-		Buffer CreateBuffer(const BufferDesc& _desc, const void* _data = nullptr);
-		void DestroyBuffer(Buffer& _buff);
-
-		Texture CreateTexture(const TextureDesc& _desc, const void* _data = nullptr);
-		void DestroyTexture(Texture& _tex);
 	};
 
 
@@ -600,19 +587,58 @@ namespace edo::rhi
 // #						COMMAND								#
 // ##############################################################
 
-	class CommandList
+	enum class CommandType
 	{
+		GFX = 0,
+
+		CMP = 1,
+
+		Copy = 2,
+	};
+
+	class Command
+	{
+		friend class CommandRecorder;
+
 #if EDO_RHI_DX12
 		MComPtr<ID3D12GraphicsCommandList6> mHandle = nullptr;
 		MComPtr<ID3D12CommandAllocator> mAlloc = nullptr;
+
+		void DX12Begin();
+		void DX12End();
 #endif // EDO_RHI_DX12
 
-#if EDO_RHI_VULKAN
-#endif // EDO_RHI_VULKAN
+#if EDO_RHI_VK
+		VkCommandPool mPool = VK_NULL_HANDLE; // single-command use only
+		VkCommandBuffer mHandle = VK_NULL_HANDLE;
 
+		void VkBegin();
+		void VkEnd();
+#endif // EDO_RHI_VK
+	};
+
+	class CommandRecorder
+	{
+		uint32_t m_index = uint32_t(-1);
+
+#if EDO_RHI_DX12
+		MComPtr<ID3D12GraphicsCommandList6> mCommand = nullptr;
+		std::vector<MComPtr<ID3D12CommandAllocator>> mAllocs;
+#endif // EDO_RHI_DX12
+
+#if EDO_RHI_VK
+		VkCommandPool mPool = VK_NULL_HANDLE;
+		std::vector<VkCommandBuffer> mCommands;
+#endif // EDO_RHI_VK
 	public:
-		void Create(const Device& _device);
+		void Create(const Device& _device, uint32_t bufferingCount, CommandType _type = CommandType::GFX);
 		void Destroy(const Device& _device);
+
+		Command Begin();
+		void End();
+
+		static Command BeginSingleCommand(const Device& _device, CommandType _type = CommandType::GFX);
+		static void EndSingleCommand(Command& _cmd);
 	};
 
 
@@ -899,76 +925,30 @@ namespace edo::rhi
 		static APIOptions gOptions;
 	}
 
+
 // ##############################################################
-// #						DEVICE								#
+// #						COMMAND								#
 // ##############################################################
 
-	CommandList Device::CreateCommandList()
+	namespace intl
 	{
-		CommandList cmd;
-
-		cmd.Create(*this);
-
-		return cmd;
-	}
-
-	void Device::DestroyCommandList(CommandList& _cmd)
-	{
-		_cmd.Destroy(*this);
-	}
-
-
-	Pipeline Device::CreatePipeline(const GfxPipelineDesc& _desc)
-	{
-		Pipeline pip;
-
-		pip.Create(*this, _desc);
-
-		return pip;
-	}
-
-	Pipeline Device::CreatePipeline(const CmpPipelineDesc& _desc)
-	{
-		Pipeline pip;
-
-		pip.Create(*this, _desc);
-
-		return pip;
-	}
-
-	void Device::DestroyPipeline(Pipeline& _pip)
-	{
-		_pip.Destroy(*this);
-	}
-
-
-	Buffer Device::CreateBuffer(const BufferDesc& _desc, const void* _data)
-	{
-		Buffer buff;
-
-		buff.Create(*this, _desc, _data);
-
-		return buff;
-	}
-
-	void Device::DestroyBuffer(Buffer& _buff)
-	{
-		_buff.Destroy(*this);
-	}
-
-
-	Texture Device::CreateTexture(const TextureDesc& _desc, const void* _data)
-	{
-		Texture tex;
-
-		tex.Create(*this, _desc, _data);
-
-		return tex;
-	}
-
-	void Device::DestroyTexture(Texture& _tex)
-	{
-		_tex.Destroy(*this);
+		std::wstring MapCommandTypeName(CommandType _type)
+		{
+			switch (_type)
+			{
+			case CommandType::GFX:
+				return L"GFX";
+			case CommandType::CMP:
+				return L"CMP";
+			case CommandType::Copy:
+				return L"Copy";
+			default:
+			{
+				EDO_LOG((L"CommandType {%1} not supported", static_cast<uint32_t>(_type)), Error, Edo.RHI.DX12.Command);
+				return L"GFX";
+			}
+			}
+		}
 	}
 
 
@@ -1165,6 +1145,9 @@ namespace edo::rhi
 					{
 						debugController->EnableDebugLayer();
 						debugController->SetEnableGPUBasedValidation(true);
+
+						// Enable additional debug layers.
+						dxgiFactoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
 					}
 					else
 					{
@@ -1195,9 +1178,6 @@ namespace edo::rhi
 					}
 				}
 			}
-
-			// Enable additional debug layers.
-			dxgiFactoryFlags |= DXGI_CREATE_FACTORY_DEBUG;
 		#endif // EDO_CONFIG_DEBUG
 
 			const HRESULT hrFactoryCreated = CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&intl::gFactory));
@@ -1729,43 +1709,148 @@ namespace edo::rhi
 // #						COMMAND								#
 // ##############################################################
 
-	void CommandList::Create(const Device& _device)
+	namespace intl
 	{
-		// Allocator
+		D3D12_COMMAND_LIST_TYPE MapCommandTypeToDX(CommandType _type)
 		{
-			const HRESULT hrCmdAllocCreated = _device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&mAlloc));
-			EDO_DX12_ASSERT(hrCmdAllocCreated, L"Create Command Allocator failed!");
-
-			const std::wstring name = L"Edo_CommandAlloc";
-			mAlloc->SetName(name.c_str());
-
-			EDO_LOG(L"Create Command Allocator success", Verbose, Edo.RHI.DX12.Command, (L"\"%1\" [%2]", name, mAlloc.Get()));
+			switch (_type)
+			{
+				case CommandType::GFX:
+					return D3D12_COMMAND_LIST_TYPE_DIRECT;
+				case CommandType::CMP:
+					return D3D12_COMMAND_LIST_TYPE_COMPUTE;
+				case CommandType::Copy:
+					return D3D12_COMMAND_LIST_TYPE_COPY;
+				default:
+				{
+					EDO_LOG((L"CommandType {%1} not supported", static_cast<uint32_t>(_type)), Error, Edo.RHI.DX12.Command);
+					return D3D12_COMMAND_LIST_TYPE_DIRECT;
+				}
+			}
 		}
 
-		// Command List
+		MComPtr<ID3D12CommandAllocator> CreateCommandAlloc(const Device& _device, D3D12_COMMAND_LIST_TYPE _type, const std::wstring& _debugName = L"")
 		{
+			MComPtr<ID3D12CommandAllocator> cmdAlloc;
+
+			const HRESULT hrCmdAllocCreated = _device->CreateCommandAllocator(_type, IID_PPV_ARGS(&cmdAlloc));
+			EDO_DX12_ASSERT(hrCmdAllocCreated, (L"Create Command Allocator %1 failed!", _debugName));
+
+			cmdAlloc->SetName(_debugName.c_str());
+
+			EDO_LOG(L"Create Command Allocator success", Verbose, Edo.RHI.DX12.Command, (L"\"%1\" [%2]", _debugName, cmdAlloc.Get()));
+
+			return cmdAlloc;
+		}
+
+		MComPtr<ID3D12GraphicsCommandList6> CreateCommandList(const Device& _device, D3D12_COMMAND_LIST_TYPE _type, const std::wstring& _debugName = L"")
+		{
+			MComPtr<ID3D12GraphicsCommandList6> cmd = nullptr;
+
 			const HRESULT hrCmdListCreated = _device->CreateCommandList1(0,
-				D3D12_COMMAND_LIST_TYPE_DIRECT,
+				_type,
 				D3D12_COMMAND_LIST_FLAG_NONE,
-				IID_PPV_ARGS(&mHandle));
+				IID_PPV_ARGS(&cmd));
 			EDO_DX12_ASSERT(hrCmdListCreated, "Create Command List failed!");
 
-			const LPCWSTR name = L"Edo_CommandList";
-			mHandle->SetName(name);
+			cmd->SetName(_debugName.c_str());
 
-			EDO_LOG(L"Create Command List success.", Verbose, Edo.RHI.DX12.Command, (L"\"%1\" [%2]", name, mHandle.Get()));
+			EDO_LOG(L"Create Command List success.", Verbose, Edo.RHI.DX12.Command, (L"\"%1\" [%2]", _debugName, cmd.Get()));
+
+			return cmd;
 		}
 	}
 
-	void CommandList::Destroy(const Device& _device)
+	void Command::DX12Begin()
+	{
+		EDO_ASSERT(mAlloc, Edo.RHI.DX12.Command, L"Try Begin null CommandAllocator");
+		EDO_ASSERT(mHandle, Edo.RHI.DX12.Command, L"Try Begin null CommandList");
+
+		const HRESULT hrCmdAllocReset = mAlloc->Reset();
+		EDO_DX12_ASSERT(hrCmdAllocReset, L"Create CommandAllocator reset failed!");
+
+		const HRESULT hrCmdListReset = mHandle->Reset(mAlloc.Get(), nullptr);
+		EDO_DX12_ASSERT(hrCmdListReset, L"Create CommandList reset failed!");
+	}
+
+	void Command::DX12End()
+	{
+		EDO_ASSERT(mHandle, Edo.RHI.DX12.Command, L"Try End null CommandList");
+
+		const HRESULT hrCmdListClose = mHandle->Close();
+		EDO_DX12_ASSERT(hrCmdListClose, L"Create CommandList close failed!");
+	}
+
+	void CommandRecorder::Create(const Device& _device, uint32_t _bufferingCount, CommandType _type)
+	{
+		const D3D12_COMMAND_LIST_TYPE dxType = intl::MapCommandTypeToDX(_type);
+
+		mAllocs.resize(_bufferingCount);
+		for(uint32_t i = 0; i < _bufferingCount; ++i)
+		{
+			const std::wstring name = L"Edo_CommandAlloc[" + std::to_wstring(i) + L"]_" + intl::MapCommandTypeName(_type);
+			mAllocs[i] = intl::CreateCommandAlloc(_device, dxType, name);
+		}
+
+		const std::wstring name = L"Edo_CommandList_" + intl::MapCommandTypeName(_type);
+		mCommand = intl::CreateCommandList(_device, dxType, name);
+	}
+
+	void CommandRecorder::Destroy(const Device& _device)
 	{
 		(void)_device;
 
-		EDO_LOG(L"Destroying Command List...", Verbose, Edo.RHI.DX12.Command, mHandle.Get());
-		mHandle.Reset();
+		EDO_LOG(L"Destroying Command List...", Verbose, Edo.RHI.DX12.Command, mCommand.Get());
+		mCommand.Reset();
 
-		EDO_LOG(L"Destroying Command Allocator...", Verbose, Edo.RHI.DX12.Command, mAlloc.Get());
-		mAlloc.Reset();
+		for (size_t i = 0; i < mAllocs.size(); ++i)
+		{
+			EDO_LOG(L"Destroying Command Allocator...", Verbose, Edo.RHI.DX12.Command, mAllocs[i].Get());
+			mAllocs[i].Reset();
+		}
+
+		mAllocs.clear();
+	}
+
+
+	Command CommandRecorder::Begin()
+	{
+		m_index = (m_index + 1) % mAllocs.size();
+
+		Command cmd;
+		cmd.mHandle = mCommand;
+		cmd.mAlloc = mAllocs[m_index];
+
+		cmd.DX12Begin();
+
+		return cmd;
+	}
+
+	void CommandRecorder::End()
+	{
+		Command cmd;
+		cmd.mHandle = mCommand;
+		cmd.mAlloc = mAllocs[m_index];
+
+		cmd.DX12End();
+	}
+
+	Command CommandRecorder::BeginSingleCommand(const Device& _device, CommandType _type)
+	{
+		const D3D12_COMMAND_LIST_TYPE dxType = intl::MapCommandTypeToDX(_type);
+
+		Command cmd;
+		cmd.mHandle = intl::CreateCommandList(_device, dxType, L"Edo_SingleCommandList_" + intl::MapCommandTypeName(_type));
+		cmd.mAlloc = intl::CreateCommandAlloc(_device, dxType, L"Edo_SingleCommandAlloc_" + intl::MapCommandTypeName(_type));
+
+		cmd.DX12Begin();
+
+		return cmd;
+	}
+
+	void CommandRecorder::EndSingleCommand(Command& _cmd)
+	{
+		_cmd.DX12End();
 	}
 
 
@@ -2616,7 +2701,7 @@ namespace edo::rhi
 
 			return VK_FALSE;
 		}
-	#endif // EDO_RHI_DEBUG
+	#endif // EDO_CONFIG_DEBUG
 
 
 	#if EDO_CONFIG_DEBUG || EDO_CONFIG_RELDEBINFO
@@ -2689,7 +2774,7 @@ namespace edo::rhi
 		#define EDO_RHI_VKSetDebugName(_device, _handle, _name) intl::SetDebugName(_device, _handle, _name)
 	#else
 		#define EDO_RHI_VKSetDebugName(...) {}
-	#endif // EDO_RHI_DEBUG || EDO_CONFIG_RELDEBINFO
+	#endif // EDO_CONFIG_DEBUG || EDO_CONFIG_RELDEBINFO
 	}
 
 	void Initialize(const APIOptions& _opts)
@@ -3359,20 +3444,119 @@ namespace edo::rhi
 	}
 
 
-	// ##############################################################
-	// #						COMMAND								#
-	// ##############################################################
+// ##############################################################
+// #						COMMAND								#
+// ##############################################################
 
-	void CommandList::Create(const Device& _device)
+	namespace intl
 	{
-		(void)_device;
+		VkCommandPool CreateVkCommandPool(VkDevice _device)
+		{
+			VkCommandPool pool = VK_NULL_HANDLE;
+
+			const VkCommandPoolCreateInfo info{
+				.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+				.pNext = nullptr,
+				.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+				.queueFamilyIndex = 0 // TODO
+			};
+
+			const VkResult vrCmdPoolCreated = vkCreateCommandPool(_device, &info, nullptr, &pool);
+			EDO_VK_ASSERT(vrCmdPoolCreated, L"Create VkCommandPool failed!");
+
+			return pool;
+		}
+
+		void AllocateVkCommandBuffers(VkDevice _device, uint32_t bufferingCount, VkCommandPool _pool, VkCommandBuffer* _out)
+		{
+			const VkCommandBufferAllocateInfo allocInfo{
+				.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+				.pNext = nullptr,
+				.commandPool = _pool,
+				.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+				.commandBufferCount = bufferingCount,
+			};
+
+			const VkResult vrCmdAlloc = vkAllocateCommandBuffers(_device, &allocInfo, _out);
+			EDO_VK_ASSERT(vrCmdAlloc, L"Create VkAllocateCommandBuffers failed!");
+		}
 	}
 
-	void CommandList::Destroy(const Device& _device)
+	void Command::VkBegin()
 	{
-		(void)_device;
+		const VkCommandBufferBeginInfo info{
+			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+			.pNext = nullptr,
+			.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+			.pInheritanceInfo = nullptr,
+		};
+
+		const VkResult vrCmdBegin = vkBeginCommandBuffer(mHandle, &info);
+		EDO_VK_ASSERT(vrCmdBegin, L"Create vkBeginCommandBuffer failed!");
 	}
 
+	void Command::VkEnd()
+	{
+		const VkResult vrCmdEnd = vkEndCommandBuffer(mHandle);
+		EDO_VK_ASSERT(vrCmdEnd, L"Create vkEndCommandBuffer failed!");
+	}
+
+
+	void CommandRecorder::Create(const Device& _device, uint32_t bufferingCount, CommandType _type)
+	{
+		(void)_type;
+
+		mPool = intl::CreateVkCommandPool(_device.Get());
+
+		mCommands.resize(bufferingCount);
+		intl::AllocateVkCommandBuffers(_device.Get(), bufferingCount, mPool, mCommands.data());
+	}
+
+	void CommandRecorder::Destroy(const Device& _device)
+	{
+		mCommands.clear();
+		vkDestroyCommandPool(_device.Get(), mPool, nullptr);
+	}
+
+	Command CommandRecorder::Begin()
+	{
+		m_index = (m_index + 1) % mCommands.size();
+
+		Command cmd;
+		cmd.mHandle = mCommands[m_index];
+
+		cmd.VkBegin();
+
+		return cmd;
+	}
+
+	void CommandRecorder::End()
+	{
+		Command cmd;
+		cmd.mHandle = mCommands[m_index];
+
+		cmd.VkEnd();
+	}
+
+	Command CommandRecorder::BeginSingleCommand(const Device& _device, CommandType _type)
+	{
+		(void)_type;
+
+		Command cmd;
+
+		cmd.mPool = intl::CreateVkCommandPool(_device.Get());
+
+		intl::AllocateVkCommandBuffers(_device.Get(), 1, cmd.mPool, &cmd.mHandle);
+
+		cmd.VkBegin();
+
+		return cmd;
+	}
+
+	void CommandRecorder::EndSingleCommand(Command& _cmd)
+	{
+		_cmd.VkEnd();
+	}
 
 // ##############################################################
 // #						PIPELINE							#

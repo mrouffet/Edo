@@ -88,9 +88,6 @@ namespace edo::UT::RHI
 
 	TEST(EDO_RHI_TS_NAME, CreateCommandLists)
 	{
-		for (auto& cmd : cmdLists)
-		{
-			cmd = device.CreateCommandList();
-		}
+		commands.Create(device, bufferingCount);
 	}
 }

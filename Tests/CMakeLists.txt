@@ -17,14 +17,14 @@ endfunction()
 set(EDO_TEST_WIN_LIST)
 
 ## SDL
-option(EDO_TEST_SDL_OPT "Should fetch and add SDL for tests" OFF)
-if(EDO_TEST_SDL_OPT)
+option(EDO_TEST_SDL3_OPT "Should fetch and add SDL3 for tests" OFF)
+if(EDO_TEST_SDL3_OPT)
 	EDO_FFIPackage(
-		CMAKE_TARGET		SDL
+		CMAKE_TARGET		SDL3
 		GIT_REPOSITORY		https://github.com/libsdl-org/SDL
 		GIT_TAG				main
-		PACKAGE_NAME		SDL
-		REPO_FULL_NAME		"SDL"
+		PACKAGE_NAME		SDL3
+		REPO_FULL_NAME		"SDL3"
 	)
 
 set(EDO_TEST_WIN_LIST ${EDO_TEST_WIN_LIST};SDL3)

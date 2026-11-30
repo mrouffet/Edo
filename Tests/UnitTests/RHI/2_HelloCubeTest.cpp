@@ -13,7 +13,7 @@ namespace edo::UT::RHI
 		{
 		}
 
-		void Render(rhi::CommandList& _cmd) override final
+		void Render(rhi::Command& _cmd) override final
 		{
 			(void)_cmd;
 		}

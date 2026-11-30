@@ -19,12 +19,12 @@ endif()
 ## VK
 option(EDO_TEST_VK_OPT "Should create Vulkan targets for tests" ON)
 if(EDO_TEST_VK_OPT)
-	find_package(Vulkan)
+	find_package(Vulkan COMPONENTS dxc)
 
 	if(${Vulkan_FOUND})
 		set(EDO_TEST_RHI_LIST ${EDO_TEST_RHI_LIST};VK)
 	else()
-		message(AUTHOR_WARNING "Vulkan package not found: disabling Vulkan targets. Vulkan SDK installation required.")
+		message(AUTHOR_WARNING "Vulkan SDK and/or required components not found: disabling Vulkan targets. Vulkan SDK installation required.")
 		set(EDO_TEST_VK_OPT OFF)
 	endif()
 endif()
@@ -70,7 +70,7 @@ function(EDO_CreateRHI_UT _gfx _win)
 		target_compile_definitions(${_target} PUBLIC EDO_RHI_UT_VK=1)
 
 		target_link_libraries(${_target}
-			PRIVATE Vulkan::Vulkan
+			PRIVATE Vulkan::Vulkan Vulkan::dxc_lib
 		)
 	elseif("${_gfx}" STREQUAL "GL")
 		target_compile_definitions(${_target} PUBLIC EDO_RHI_UT_GL=1)

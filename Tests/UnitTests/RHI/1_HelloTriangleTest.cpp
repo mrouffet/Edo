@@ -18,7 +18,7 @@ namespace edo::UT::RHI
 			pixelSH = rhi::Shader::CompileFromSource(device, { L"Resources/Shaders/Passes/HelloTriangle.hlsl", L"mainPS", L"ps_6_5" });
 		}
 
-		void Render(rhi::CommandList& _cmd) override final
+		void Render(rhi::Command& _cmd) override final
 		{
 			(void)_cmd;
 		}

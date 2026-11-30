@@ -18,7 +18,6 @@ namespace edo::UT::RHI
 	constexpr float maxTestTime = 1000.0f;
 
 	constexpr uint32_t bufferingCount = 3u;
-	inline uint32_t frameIndex = 0u;
 
 #if EDO_RHI_UT_SDL3
 	inline SDL_Window* window = nullptr;
@@ -34,7 +33,7 @@ namespace edo::UT::RHI
 
 	inline rhi::Swapchain swapchain;
 
-	inline std::array<rhi::CommandList, bufferingCount> cmdLists;
+	inline rhi::CommandRecorder commands;
 }
 
 #define EDO_RHI_UT_TS_CONCAT_I(_id, _gfx, _win) t##_id##_##_gfx##_##_win

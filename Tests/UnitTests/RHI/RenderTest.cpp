@@ -62,7 +62,24 @@ namespace edo::UT::RHI
 				#elif EDO_RHI_UT_SFML
 					while (const std::optional event = window.pollEvent())
 					{
-						if (event->is<sf::Event::Closed>() || sf::Keyboard::isKeyReleased(sf::Keyboard::Key::Escape))
+						static bool bEscPressed = false;
+
+						if (const auto* keyP = event->getIf<sf::Event::KeyPressed>())
+						{
+							if (keyP->scancode == sf::Keyboard::Scancode::Escape)
+							{
+								bEscPressed = true;
+							}
+						}
+						if (const auto* keyR = event->getIf<sf::Event::KeyReleased>())
+						{
+							if (keyR->scancode == sf::Keyboard::Scancode::Escape)
+							{
+								bEscPressed = false;
+								bIsRunning = false;
+							}
+						}
+						if (event->is<sf::Event::Closed>())
 						{
 							bIsRunning = false;
 						}
@@ -73,13 +90,17 @@ namespace edo::UT::RHI
 				}
 			}
 
-			Render(cmdLists[frameIndex]);
+			rhi::Command cmd = commands.Begin();
+
+			Render(cmd);
+
+			commands.End();
 
 		#if !defined(EDO_CI)
 			swapchain.Present(device);
 		#endif // !defined(EDO_CI)
 
-			frameIndex = (frameIndex + 1) % bufferingCount;
+			EDO_LOG_END_OF_FRAME()
 		}
 
 		device.WaitIdle();
