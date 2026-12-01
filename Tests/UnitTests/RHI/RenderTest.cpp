@@ -94,7 +94,7 @@ namespace edo::UT::RHI
 
 			Render(cmd);
 
-			commands.End();
+			commands.EndnSubmit(device.gfxQueue, &swapchain);
 
 		#if !defined(EDO_CI)
 			swapchain.Present(device);

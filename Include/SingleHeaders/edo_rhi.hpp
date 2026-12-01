@@ -185,23 +185,6 @@ namespace edo::rhi
 
 	class Device;
 
-	class ISurfaceHandle;
-	class Swapchain;
-
-	class CommandList;
-
-	class Shader;
-
-	struct GfxPipelineDesc;
-	struct CmpPipelineDesc;
-	class Pipeline;
-
-	struct BufferDesc;
-	class Buffer;
-
-	struct TextureDesc;
-	class Texture;
-
 
 // ##################################
 // #			FORMAT				#
@@ -366,7 +349,7 @@ namespace edo::rhi
 		Queue gfxQueue;
 		Queue cmpQueue;
 
-		void Create(ISurfaceHandle* _surface = nullptr);
+		void Create(class ISurfaceHandle* _surface = nullptr);
 		void Destroy();
 
 		void WaitIdle();
@@ -573,8 +556,33 @@ namespace edo::rhi
 #endif // EDO_RHI_DX12
 
 #if EDO_RHI_VK
+		uint32_t mFrameIndex = uint32_t(-1);
+		uint32_t mImageIndex = uint32_t(-1);
+
+		struct Sync
+		{
+			VkSemaphore acquire = VK_NULL_HANDLE;
+			VkSemaphore present = VK_NULL_HANDLE;
+			VkFence		fence = VK_NULL_HANDLE;
+		};
+		/**
+		* Use single vector for single memory allocation and reduce object size, however:
+		* acquire/present semaphore within the same index are not in-sync together
+		* Acquire semaphore depends on `mFrameIndex`
+		* Present semaphore depends on `mImageIndex`
+		* Always use GetAcquireSemaphorePtr()/GetPresentSemaphorePtr() accessors
+		*/
+		std::vector<Sync> mSyncs;
+
 		VkSurfaceKHR mSurface = VK_NULL_HANDLE;
 		VkSwapchainKHR mHandle = VK_NULL_HANDLE;
+
+		void MoveToNextFrame(const Device& _device);
+
+	public:
+		inline VkFence* GetFencePtr() { return &mSyncs[mFrameIndex].fence; }
+		inline VkSemaphore* GetAcquireSemaphorePtr() { return &mSyncs[mFrameIndex].acquire; }
+		inline VkSemaphore* GetPresentSemaphorePtr() { return &mSyncs[mImageIndex].present; }
 #endif // EDO_RHI_VK
 
 	public:
@@ -631,6 +639,8 @@ namespace edo::rhi
 #if EDO_RHI_VK
 		VkCommandPool mPool = VK_NULL_HANDLE;
 		std::vector<VkCommandBuffer> mCommands;
+
+		static void VkSubmit(VkCommandBuffer* _cmd, VkQueue _queue, Swapchain* _swapchain);
 #endif // EDO_RHI_VK
 	public:
 		void Create(const Device& _device, uint32_t bufferingCount, CommandType _type = CommandType::GFX);
@@ -638,9 +648,17 @@ namespace edo::rhi
 
 		Command Begin();
 		void End();
+		void Submit(const Queue& _queue, Swapchain* _swapchain = nullptr);
+
+		/// Alias End 'n' Submit
+		void EndnSubmit(const Queue& _queue, Swapchain* _swapchain = nullptr)
+		{
+			End();
+			Submit(_queue, _swapchain);
+		}
 
 		static Command BeginSingleCommand(const Device& _device, CommandType _type = CommandType::GFX);
-		static void EndSingleCommand(Command& _cmd);
+		static void EndnSubmitSingleCommand(const Device& _device, Command& _cmd, const Queue& _queue);
 	};
 
 
@@ -1837,22 +1855,41 @@ namespace edo::rhi
 		cmd.DX12End();
 	}
 
+	void CommandRecorder::Submit(const Queue& _queue, Swapchain* _swapchain)
+	{
+		(void)_swapchain; // Sync with Swapchain present is native on DX12
+
+		ID3D12CommandList* const cmdListsArr[] = { mCommand.Get() };
+		_queue->ExecuteCommandLists(1, cmdListsArr);
+	}
+
 	Command CommandRecorder::BeginSingleCommand(const Device& _device, CommandType _type)
 	{
 		const D3D12_COMMAND_LIST_TYPE dxType = intl::MapCommandTypeToDX(_type);
 
 		Command cmd;
-		cmd.mHandle = intl::CreateCommandList(_device, dxType, L"Edo_SingleCommandList_" + intl::MapCommandTypeName(_type));
 		cmd.mAlloc = intl::CreateCommandAlloc(_device, dxType, L"Edo_SingleCommandAlloc_" + intl::MapCommandTypeName(_type));
+		cmd.mHandle = intl::CreateCommandList(_device, dxType, L"Edo_SingleCommandList_" + intl::MapCommandTypeName(_type));
 
 		cmd.DX12Begin();
 
 		return cmd;
 	}
 
-	void CommandRecorder::EndSingleCommand(Command& _cmd)
+	void CommandRecorder::EndnSubmitSingleCommand(const Device& _device, Command& _cmd, const Queue& _queue)
 	{
+		(void)_device;
+
 		_cmd.DX12End();
+
+		ID3D12CommandList* const cmdListsArr[] = { _cmd.mHandle.Get() };
+		_queue->ExecuteCommandLists(1, cmdListsArr);
+
+		EDO_LOG(L"Destroying Single CommandList...", Verbose, Edo.RHI.DX12.Command, _cmd.mHandle.Get());
+		_cmd.mHandle = nullptr;
+
+		EDO_LOG(L"Destroying Single CommandAlloc...", Verbose, Edo.RHI.DX12.Command, _cmd.mAlloc.Get());
+		_cmd.mAlloc = nullptr;
 	}
 
 
@@ -3358,6 +3395,21 @@ namespace edo::rhi
 // #						SWAPCHAIN							#
 // ##############################################################
 
+	void Swapchain::MoveToNextFrame(const Device& _device)
+	{
+		mFrameIndex = (mFrameIndex + 1) % mSyncs.size();
+
+		vkWaitForFences(_device.Get(), 1, GetFencePtr(), VK_TRUE, UINT64_MAX);
+		vkResetFences(_device.Get(), 1, GetFencePtr());
+
+		const VkResult vrAcqImage = vkAcquireNextImageKHR(_device.Get(), mHandle, UINT64_MAX, *GetAcquireSemaphorePtr(), VK_NULL_HANDLE, &mImageIndex);
+		if (vrAcqImage != VK_SUCCESS)
+		{
+			EDO_LOG(L"Swapchain Acquire Next Image failed!", Error, Edo.RHI.VK.Swapchain, (L"Error code: %1", vrAcqImage));
+		}
+	}
+
+
 	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
 	{
 		EDO_ASSERT(_desc.surface.IsValid(), Edo.RHI.VK.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
@@ -3420,10 +3472,66 @@ namespace edo::rhi
 
 			EDO_LOG(L"Create Swapchain success.", Verbose, Edo.RHI.VK.Swapchain, mHandle);
 		}
+
+
+		// Sync
+		{
+			const VkSemaphoreCreateInfo semInfo{
+				.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+				.pNext = nullptr,
+				.flags = 0u,
+			};
+
+			const VkFenceCreateInfo fenceInfo{
+				.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+				.pNext = nullptr,
+				.flags = VK_FENCE_CREATE_SIGNALED_BIT,
+			};
+
+			mSyncs.resize(_desc.bufferingCount);
+
+			for(uint32_t i = 0; i < _desc.bufferingCount; ++i)
+			{
+				auto& sync = mSyncs[i];
+
+				const VkResult vrAcqSemaphoreCreated = vkCreateSemaphore(_device.Get(), &semInfo, nullptr, &sync.acquire);
+				EDO_VK_ASSERT(vrAcqSemaphoreCreated, (L"Create Swapchain Acquire Semaphore [%1] failed!", i));
+				EDO_RHI_VKSetDebugName(_device, sync.acquire, ("Edo_Swapchain_AcqSem_" + std::to_string(i)).c_str());
+
+				const VkResult vrPresSemaphoreCreated = vkCreateSemaphore(_device.Get(), &semInfo, nullptr, &sync.present);
+				EDO_VK_ASSERT(vrPresSemaphoreCreated, (L"Create Swapchain Present Semaphore [%1] failed!", i));
+				EDO_RHI_VKSetDebugName(_device, sync.present, ("Edo_Swapchain_PresSem_" + std::to_string(i)).c_str());
+
+				const VkResult vrFenceCreated = vkCreateFence(_device.Get(), &fenceInfo, nullptr, &sync.fence);
+				EDO_VK_ASSERT(vrFenceCreated, (L"Create Swapchain Fence [%1] failed!", i));
+				EDO_RHI_VKSetDebugName(_device, sync.fence, ("Edo_Swapchain_Fence_" + std::to_string(i)).c_str());
+			}
+		}
+
+		// Initialize frame 0
+		MoveToNextFrame(_device);
 	}
 
 	void Swapchain::Destroy(const Device& _device)
 	{
+		// Sync
+		{
+			for (auto& sync : mSyncs)
+			{
+				vkDestroySemaphore(_device.Get(), sync.acquire, nullptr);
+				EDO_LOG(L"Destroy Swapchain Acquire Semaphore success", Verbose, Edo.RHI.VK.Swapchain, sync.acquire);
+				sync.acquire = VK_NULL_HANDLE;
+
+				vkDestroySemaphore(_device.Get(), sync.present, nullptr);
+				EDO_LOG(L"Destroy Swapchain Present Semaphore success", Verbose, Edo.RHI.VK.Swapchain, sync.present);
+				sync.present = VK_NULL_HANDLE;
+
+				vkDestroyFence(_device.Get(), sync.fence, nullptr);
+				EDO_LOG(L"Destroy Swapchain Fence success", Verbose, Edo.RHI.VK.Swapchain, sync.fence);
+				sync.fence = VK_NULL_HANDLE;
+			}
+		}
+
 		// Swapchain
 		{
 			vkDestroySwapchainKHR(_device.Get(), mHandle, nullptr);
@@ -3441,7 +3549,24 @@ namespace edo::rhi
 
 	void Swapchain::Present(const Device& _device)
 	{
-		(void)_device;
+		const VkPresentInfoKHR presentInfo{
+			.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+			.pNext = nullptr,
+			.waitSemaphoreCount = 1u,
+			.pWaitSemaphores = GetPresentSemaphorePtr(),
+			.swapchainCount = 1u,
+			.pSwapchains = &mHandle,
+			.pImageIndices = &mImageIndex,
+			.pResults = nullptr,
+		};
+
+		const VkResult vrQueuePresent = vkQueuePresentKHR(_device.presentQueue.Get(), &presentInfo);
+		if (vrQueuePresent != VK_SUCCESS)
+		{
+			EDO_LOG(L"Failed to submit present queue!", Error, Edo.RHI.VK.Swapchain, (L"Error code: %1", vrQueuePresent));
+		}
+
+		MoveToNextFrame(_device);
 	}
 
 
@@ -3451,23 +3576,6 @@ namespace edo::rhi
 
 	namespace intl
 	{
-		VkCommandPool CreateVkCommandPool(VkDevice _device)
-		{
-			VkCommandPool pool = VK_NULL_HANDLE;
-
-			const VkCommandPoolCreateInfo info{
-				.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-				.pNext = nullptr,
-				.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-				.queueFamilyIndex = 0 // TODO
-			};
-
-			const VkResult vrCmdPoolCreated = vkCreateCommandPool(_device, &info, nullptr, &pool);
-			EDO_VK_ASSERT(vrCmdPoolCreated, L"Create VkCommandPool failed!");
-
-			return pool;
-		}
-
 		void AllocateVkCommandBuffers(VkDevice _device, uint32_t bufferingCount, VkCommandPool _pool, VkCommandBuffer* _out)
 		{
 			const VkCommandBufferAllocateInfo allocInfo{
@@ -3482,6 +3590,7 @@ namespace edo::rhi
 			EDO_VK_ASSERT(vrCmdAlloc, L"Create VkAllocateCommandBuffers failed!");
 		}
 	}
+
 
 	void Command::VkBegin()
 	{
@@ -3503,11 +3612,59 @@ namespace edo::rhi
 	}
 
 
+	void CommandRecorder::VkSubmit(VkCommandBuffer* _cmd, VkQueue _queue, Swapchain* _swapchain)
+	{
+		VkFence vkSubmitFence = VK_NULL_HANDLE;
+
+		VkSubmitInfo submitInfo{
+			.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+			.pNext = nullptr,
+			.waitSemaphoreCount = 0u,
+			.pWaitSemaphores = nullptr,
+			.pWaitDstStageMask = nullptr,
+			.commandBufferCount = 1,
+			.pCommandBuffers = _cmd,
+			.signalSemaphoreCount = 0u,
+			.pSignalSemaphores = nullptr,
+		};
+
+		if (_swapchain)
+		{
+			constexpr VkPipelineStageFlags waitGFXStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+
+			submitInfo.waitSemaphoreCount = 1u;
+			submitInfo.pWaitSemaphores = _swapchain->GetAcquireSemaphorePtr();
+			submitInfo.pWaitDstStageMask = &waitGFXStages;
+
+			submitInfo.signalSemaphoreCount = 1u;
+			submitInfo.pSignalSemaphores = _swapchain->GetPresentSemaphorePtr();
+
+			vkSubmitFence = *_swapchain->GetFencePtr();
+		}
+
+		const VkResult vrQueueSubmit = vkQueueSubmit(_queue, 1, &submitInfo, vkSubmitFence);
+		if (vrQueueSubmit != VK_SUCCESS)
+		{
+			EDO_LOG((L"Failed to submit commands to queue [%1]!", _queue), Error, Edo.RHI.VK.Command, (L"Error code: %1", vrQueueSubmit));
+		}
+	}
+
 	void CommandRecorder::Create(const Device& _device, uint32_t bufferingCount, CommandType _type)
 	{
 		(void)_type;
 
-		mPool = intl::CreateVkCommandPool(_device.Get());
+		// Pool
+		{
+			const VkCommandPoolCreateInfo info{
+				.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+				.pNext = nullptr,
+				.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+				.queueFamilyIndex = 0 // TODO
+			};
+
+			const VkResult vrCmdPoolCreated = vkCreateCommandPool(_device.Get(), &info, nullptr, &mPool);
+			EDO_VK_ASSERT(vrCmdPoolCreated, L"Create VkCommandPool failed!");
+		}
 
 		mCommands.resize(bufferingCount);
 		intl::AllocateVkCommandBuffers(_device.Get(), bufferingCount, mPool, mCommands.data());
@@ -3539,13 +3696,29 @@ namespace edo::rhi
 		cmd.VkEnd();
 	}
 
+	void CommandRecorder::Submit(const Queue& _queue, Swapchain* _swapchain)
+	{
+		VkSubmit(&mCommands[m_index], _queue.Get(), _swapchain);
+	}
+
 	Command CommandRecorder::BeginSingleCommand(const Device& _device, CommandType _type)
 	{
 		(void)_type;
 
 		Command cmd;
 
-		cmd.mPool = intl::CreateVkCommandPool(_device.Get());
+		// Pool
+		{
+			const VkCommandPoolCreateInfo info{
+				.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+				.pNext = nullptr,
+				.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+				.queueFamilyIndex = 0 // TODO
+			};
+
+			const VkResult vrCmdPoolCreated = vkCreateCommandPool(_device.Get(), &info, nullptr, &cmd.mPool);
+			EDO_VK_ASSERT(vrCmdPoolCreated, L"Create VkCommandPool failed!");
+		}
 
 		intl::AllocateVkCommandBuffers(_device.Get(), 1, cmd.mPool, &cmd.mHandle);
 
@@ -3554,9 +3727,13 @@ namespace edo::rhi
 		return cmd;
 	}
 
-	void CommandRecorder::EndSingleCommand(Command& _cmd)
+	void CommandRecorder::EndnSubmitSingleCommand(const Device& _device, Command& _cmd, const Queue& _queue)
 	{
 		_cmd.VkEnd();
+		VkSubmit(&_cmd.mHandle, _queue.Get(), nullptr);
+
+		_cmd.mHandle = VK_NULL_HANDLE;
+		vkDestroyCommandPool(_device.Get(), _cmd.mPool, nullptr);
 	}
 
 // ##############################################################
