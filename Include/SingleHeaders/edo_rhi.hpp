@@ -55,12 +55,15 @@
 *	Define API per-platform by default.
 */
 #if !defined(EDO_RHI_DX12) && !defined(EDO_RHI_VK) && !defined(EDO_RHI_GL) && !defined(EDO_RHI_CPU)
-	#if WIN32
+	#if EDO_RHI_PLTF_WIN						// Default on Windows Platform
 		#define EDO_RHI_DX12 1
-	#else
+	#elif __has_include(<vulkan/vulkan.h>)		// Vulkan SDK found
 		#define EDO_RHI_VK 1
+	#else										// fallback OpenGL
+		#define EDO_RHI_GL 1
 	#endif
 #endif
+
 
 #if EDO_RHI_DX12
 
@@ -68,9 +71,6 @@
 #include <DXGIDebug.h>	// `dxguid.lib`
 #include <dxgi1_6.h>	// `dxgi.lib`
 #include <dxcapi.h>		// `dxcompiler.lib`
-
-#define EDO_DX12_ASSERT(_hres, _msg)\
-	EDO_ASSERT(SUCCEEDED(_hres), Edo.RHI.DX12, (edo::WStringFormat(_msg) + edo::WStringFormat(L"\tError Code: %1", _hres)));
 
 #include <wrl.h>
 
@@ -80,92 +80,94 @@ namespace edo::rhi
 	using MComPtr = Microsoft::WRL::ComPtr<T>;
 }
 
-#if !defined(EDO_RHI_SDL3)
-	#if __has_include(<SDL3/SDL.h>)
-		#define EDO_RHI_SDL3 1
+#define EDO_DX12_ASSERT(_hres, _msg)\
+	EDO_ASSERT(SUCCEEDED(_hres), Edo.RHI.DX12, (edo::WStringFormat(_msg) + edo::WStringFormat(L"\tError Code: %1", _hres)));
+
+
+#if defined(EDO_RHI_SDL3)
+	#if EDO_RHI_SDL3
 		#include <SDL3/SDL.h>
-	#else
-		#define EDO_RHI_SDL3 0
 	#endif
-#endif // SDL
+#else
+	#define EDO_RHI_SDL3 0
+#endif // SDL3
 
-#if !defined(EDO_RHI_GLFW)
-	#if __has_include(<GLFW/glfw3.h>) && __has_include(<GLFW/glfw3native.h>)
-		#define EDO_RHI_GLFW 1
 
+#if defined(EDO_RHI_GLFW)
+	#if EDO_RHI_GLFW
 		#if (defined(_glfw3_h_) || defined(_glfw3_native_h_)) && !defined(GLFW_EXPOSE_NATIVE_WIN32)
 			#error "<edo_rhi.hpp> must be included after `glfw3.h` and `glfw3native.h` with `GLFW_EXPOSE_NATIVE_WIN32` defined. You can either:\
-			1. Change the include order.\
-			2. Remove the glfw includes and let <edo_rhi.hpp> handling them.\
-			3. Force define `EDO_RHI_GLFW` to `1` before including <edo_rhi.hpp> to force-enable GLFW implementation without the internal includes.\
-			4. Force define `EDO_RHI_GLFW` to `0` before including <edo_rhi.hpp> to force-disable the use of GLFW in <edo_rhi.hpp>"
+				1. Change the include order.\
+				2. Remove the glfw includes and let <edo_rhi.hpp> handling them.\
+				3. Force define `EDO_RHI_GLFW` to `1` before including <edo_rhi.hpp> to force-enable GLFW implementation without the internal includes.\
+				4. Force define `EDO_RHI_GLFW` to `0` before including <edo_rhi.hpp> to force-disable the use of GLFW in <edo_rhi.hpp>"
 		#endif
 
 		#define GLFW_EXPOSE_NATIVE_WIN32
 		#include <GLFW/glfw3.h>
 		#include <GLFW/glfw3native.h>
-	#else
-		#define EDO_RHI_GLFW 0
 	#endif
+#else
+	#define EDO_RHI_GLFW 0
 #endif // GLFW
 
-#if !defined(EDO_RHI_SFML)
-	#if __has_include(<SFML/Window.hpp>)
-		#define EDO_RHI_SFML 1
+
+#if defined(EDO_RHI_SFML)
+	#if EDO_RHI_SFML
 		#include <SFML/Window.hpp>
-	#else
-		#define EDO_RHI_SFML 0
 	#endif
+#else
+	#define EDO_RHI_SFML 0
 #endif // SFML
 
 #endif // EDO_RHI_DX12
+
 
 #if EDO_RHI_VK
 
 #include <vulkan/vulkan.h>
 #if EDO_RHI_PLTF_WIN
-#include <vulkan/vulkan_win32.h>
+	#include <vulkan/vulkan_win32.h>
 #endif
 
 #define EDO_VK_ASSERT(_vres, _msg)\
 	EDO_ASSERT(_vres == VK_SUCCESS, Edo.RHI.VK, (edo::WStringFormat(_msg) + edo::WStringFormat(L"\tError Code: %1", _vres)));
 
-#if !defined(EDO_RHI_SDL3)
-	#if __has_include(<SDL3/SDL.h>)
-		#define EDO_RHI_SDL3 1
+
+#if defined(EDO_RHI_SDL3)
+	#if EDO_RHI_SDL3
 		#include <SDL3/SDL.h>
 		#include <SDL3/SDL_vulkan.h>
-	#else
-		#define EDO_RHI_SDL3 0
 	#endif
-#endif // SDL
+#else
+	#define EDO_RHI_SDL3 0
+#endif // SDL3
 
-#if !defined(EDO_RHI_GLFW)
-	#if __has_include(<GLFW/glfw3.h>)
-		#define EDO_RHI_GLFW 1
 
+#if defined(EDO_RHI_GLFW)
+	#if EDO_RHI_GLFW
 		#if defined(_glfw3_h_) && !defined(GLFW_INCLUDE_VULKAN)
 			#error "<edo_rhi.hpp> must be included after `glfw3.h` with `GLFW_INCLUDE_VULKAN` defined. You can either:\
-			1. Change the include order.\
-			2. Remove the glfw includes and let <edo_rhi.hpp> handling them.\
-			3. Force define `EDO_RHI_GLFW` to `1` before including <edo_rhi.hpp> to force-enable GLFW implementation without the internal includes.\
-			4. Force define `EDO_RHI_GLFW` to `0` before including <edo_rhi.hpp> to force-disable the use of GLFW in <edo_rhi.hpp>"
+				1. Change the include order.\
+				2. Remove the glfw includes and let <edo_rhi.hpp> handling them.\
+				3. Force define `EDO_RHI_GLFW` to `1` before including <edo_rhi.hpp> to force-enable GLFW implementation without the internal includes.\
+				4. Force define `EDO_RHI_GLFW` to `0` before including <edo_rhi.hpp> to force-disable the use of GLFW in <edo_rhi.hpp>"
 		#endif
 
 		#define GLFW_INCLUDE_VULKAN 1
 		#include <GLFW/glfw3.h>
-	#else
-		#define EDO_RHI_GLFW 0
 	#endif
+#else
+	#define EDO_RHI_GLFW 0
 #endif // GLFW
 
-#if !defined(EDO_RHI_SFML)
-	#if __has_include(<SFML/Window.hpp>)
-		#define EDO_RHI_SFML 1
+
+#if defined(EDO_RHI_SFML)
+	#if EDO_RHI_SFML
 		#include <SFML/Window.hpp>
-	#else
-		#define EDO_RHI_SFML 0
 	#endif
+#else
+	#define EDO_RHI_SFML 0
 #endif // SFML
 
 #endif // EDO_RHI_VK

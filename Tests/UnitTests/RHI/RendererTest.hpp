@@ -36,6 +36,9 @@ namespace edo::UT::RHI
 	inline rhi::CommandRecorder commands;
 }
 
+#define EDO_RHI_UT_GFX_WIN_CONCAT_STR(_gfx, _win) EDO_STR(_gfx) "_" EDO_STR(_win)
+#define EDO_RHI_GFX_WIN_NAME_STR EDO_RHI_UT_GFX_WIN_CONCAT_STR(EDO_RHI_UT_GFX_NAME, EDO_RHI_UT_WINDOW_NAME)
+
 #define EDO_RHI_UT_TS_CONCAT_I(_id, _gfx, _win) t##_id##_##_gfx##_##_win
 #define EDO_RHI_UT_TS_CONCAT(_id, _gfx, _win) EDO_RHI_UT_TS_CONCAT_I(_id, _gfx, _win)
 #define EDO_RHI_TS_NAME EDO_RHI_UT_TS_CONCAT(EDO_RHI_UT_TEST_ID, EDO_RHI_UT_GFX_NAME, EDO_RHI_UT_WINDOW_NAME)

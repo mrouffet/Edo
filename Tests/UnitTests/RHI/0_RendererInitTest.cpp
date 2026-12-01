@@ -21,12 +21,14 @@ namespace edo::UT::RHI
 	{
 #if !defined(EDO_CI)
 
+		const char* windowName = "Edo_RHI_Window_" EDO_RHI_GFX_WIN_NAME_STR;
+
 #if EDO_RHI_UT_SDL3
 
 		bool bInit = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS);
 		EDO_ASSERT(bInit, Edo.SDL3, L"SDL3 API init failed!");
 
-		window = SDL_CreateWindow("Edo_RHI_Window_SDL3", windowSize.x, windowSize.y, 0 /* | SDL_WINDOW_VULKAN */);
+		window = SDL_CreateWindow(windowName, windowSize.x, windowSize.y, 0 /* | SDL_WINDOW_VULKAN */);
 
 		surface = new rhi::SDL3SurfaceHandle(window);
 
@@ -40,7 +42,7 @@ namespace edo::UT::RHI
 		glfwInit();
 
 		glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-		window = glfwCreateWindow(windowSize.x, windowSize.y, "Edo_RHI_Window_GLFW", nullptr, nullptr);
+		window = glfwCreateWindow(windowSize.x, windowSize.y, windowName, nullptr, nullptr);
 
 		if (!window)
 		{
@@ -58,7 +60,7 @@ namespace edo::UT::RHI
 
 #elif EDO_RHI_UT_SFML
 
-		window = sf::Window(sf::VideoMode({ windowSize.x, windowSize.y }), "Edo_RHI_Window_SFML");
+		window = sf::Window(sf::VideoMode({ windowSize.x, windowSize.y }), windowName);
 
 		surface = new rhi::SFMLSurfaceHandle(window);
 

@@ -36,10 +36,13 @@ using namespace edo;
 * Select Window API based on CMake Target
 */
 #if EDO_RHI_UT_SDL3
+	#define EDO_RHI_SDL3 1
 	#define EDO_RHI_UT_WINDOW_NAME SDL3
 #elif EDO_RHI_UT_GLFW
+	#define EDO_RHI_GLFW 1
 	#define EDO_RHI_UT_WINDOW_NAME GLFW
 #elif EDO_RHI_UT_SFML
+	#define EDO_RHI_SFML 1
 	#define EDO_RHI_UT_WINDOW_NAME SFML
 #else
 	#define EDO_RHI_UT_WINDOW_NAME NONEW
