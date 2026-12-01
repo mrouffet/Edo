@@ -2959,14 +2959,13 @@ namespace edo::rhi
 
 	namespace intl
 	{
-		static const float queuePriority = 1.0f;
-
 		std::vector<VkDeviceQueueCreateInfo> QueueFamilyInfo::GenerateCreateInfo() const
 		{
 			std::vector<VkDeviceQueueCreateInfo> queueCreateInfo;
 
 			const QueueInfo* entries = &gfx;
 			constexpr uint32_t count = sizeof(QueueFamilyInfo) / sizeof(QueueInfo);
+			static constexpr std::array<float, count> priorities = []() { std::array<float, count> prios; prios.fill(1.0f); return prios; }();
 
 			for (uint32_t i = 0; i < count; ++i)
 			{
@@ -2994,7 +2993,7 @@ namespace edo::rhi
 						.flags = 0,
 						.queueFamilyIndex = entry.index,
 						.queueCount = 1,
-						.pQueuePriorities = &queuePriority,
+						.pQueuePriorities = priorities.data(),
 					});
 				}
 			}
