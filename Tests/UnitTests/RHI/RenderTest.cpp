@@ -41,13 +41,30 @@ namespace edo::UT::RHI
 					SDL_Event e;
 					if (SDL_PollEvent(&e))
 					{
+						if (e.type == SDL_EVENT_WINDOW_RESIZED)
+						{
+							int width = 0;
+							int height = 0;
+							SDL_GetWindowSize(window, &width, &height);
+
+							device.WaitIdle();
+							swapchain.Resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+						}
+
 						if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_UP && e.key.key == SDLK_ESCAPE))
 						{
 							bIsRunning = false;
 						}
+
+						if (e.type == SDL_EVENT_KEY_UP && e.key.key == SDLK_F1)
+						{
+							SDL_SetWindowRelativeMouseMode(window, !SDL_GetWindowRelativeMouseMode(window));
+						}
 					}
 				#elif EDO_RHI_UT_GLFW
 					glfwPollEvents();
+
+					// Resize handled by callback.
 
 					static bool bEscPressed = false;
 					if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
@@ -59,24 +76,39 @@ namespace edo::UT::RHI
 						bEscPressed = false;
 						bIsRunning = false;
 					}
+
+					static bool bF1Pressed = false;
+					if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS)
+					{
+						bF1Pressed = true;
+					}
+					else if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_RELEASE && bF1Pressed)
+					{
+						bF1Pressed = false;
+						int mode = glfwGetInputMode(window, GLFW_CURSOR);
+						glfwSetInputMode(window, GLFW_CURSOR, mode == GLFW_CURSOR_DISABLED ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
+					}
 				#elif EDO_RHI_UT_SFML
 					while (const std::optional event = window.pollEvent())
 					{
-						static bool bEscPressed = false;
-
-						if (const auto* keyP = event->getIf<sf::Event::KeyPressed>())
+						if (const auto* resized = event->getIf<sf::Event::Resized>())
 						{
-							if (keyP->scancode == sf::Keyboard::Scancode::Escape)
-							{
-								bEscPressed = true;
-							}
+							device.WaitIdle();
+							swapchain.Resize(resized->size.x, resized->size.y);
 						}
+
 						if (const auto* keyR = event->getIf<sf::Event::KeyReleased>())
 						{
 							if (keyR->scancode == sf::Keyboard::Scancode::Escape)
 							{
-								bEscPressed = false;
 								bIsRunning = false;
+							}
+							if (keyR->scancode == sf::Keyboard::Scancode::F1)
+							{
+								static bool grabbed = true;
+								grabbed = !grabbed;
+								window.setMouseCursorGrabbed(grabbed);
+								window.setMouseCursorVisible(!grabbed);
 							}
 						}
 						if (event->is<sf::Event::Closed>())

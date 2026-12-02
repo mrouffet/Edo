@@ -553,6 +553,9 @@ namespace edo::rhi
 		HANDLE mFenceEvent = nullptr;
 		MComPtr<ID3D12Fence> mFence = nullptr;
 		std::vector<uint64_t> mFenceValues{ 0u };
+
+		void QueryBackBuffers();
+		void ReleaseBackBuffers();
 #endif // EDO_RHI_DX12
 
 #if EDO_RHI_VK
@@ -590,6 +593,8 @@ namespace edo::rhi
 		void Destroy(const Device& _device);
 
 		void Present(const Device& _device);
+
+		void Resize(uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount = uint32_t (-1));
 	};
 
 
@@ -1594,6 +1599,32 @@ namespace edo::rhi
 // #						SWAPCHAIN							#
 // ##############################################################
 
+	void Swapchain::QueryBackBuffers()
+	{
+		for (uint32_t i = 0; i < mBackBuffers.size(); ++i)
+		{
+			const HRESULT hrSwapChainGetBuffer = mHandle->GetBuffer(i, IID_PPV_ARGS(&mBackBuffers[i]));
+			EDO_DX12_ASSERT(hrSwapChainGetBuffer, (L"Get Swapchain Buffer [%1] failed!", i));
+
+			const std::wstring name = L"Edo_Swapchain_BackBuffer [" + std::to_wstring(i) + L"]";
+			mBackBuffers[i]->SetName(name.data());
+
+			EDO_LOG((L"Query Swapchain Buffer [%1] success.", i), Verbose, Edo.RHI.DX12.Swapchain, (L"\"%1\" [%2]", name, mBackBuffers[i].Get()));
+		}
+	}
+
+	void Swapchain::ReleaseBackBuffers()
+	{
+		for (size_t i = 0; i < mBackBuffers.size(); ++i)
+		{
+			EDO_LOG((L"Destroying Swapchain image [%1]...", i), Verbose, Edo.RHI.DX12.Swapchain, mBackBuffers[i].Get());
+			mBackBuffers[i].Reset();
+		}
+
+		mBackBuffers.clear();
+	}
+
+
 	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
 	{
 		EDO_ASSERT(_desc.surface.IsValid(), Edo.RHI.DX12.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
@@ -1636,20 +1667,8 @@ namespace edo::rhi
 
 
 		// Query back buffers
-		{
-			mBackBuffers.resize(_desc.bufferingCount);
-
-			for (uint32_t i = 0; i < _desc.bufferingCount; ++i)
-			{
-				const HRESULT hrSwapChainGetBuffer = mHandle->GetBuffer(i, IID_PPV_ARGS(&mBackBuffers[i]));
-				EDO_DX12_ASSERT(hrSwapChainGetBuffer, (L"Get Swapchain Buffer [%1] failed!", i));
-
-				const std::wstring name = L"Edo_Swapchain_BackBuffer [" + std::to_wstring(i) + L"]";
-				mBackBuffers[i]->SetName(name.data());
-
-				EDO_LOG((L"Query Swapchain Buffer [%1] success.", i), Verbose, Edo.RHI.DX12.Swapchain, (L"\"%1\" [%2]", name, mBackBuffers[i].Get()));
-			}
-		}
+		mBackBuffers.resize(_desc.bufferingCount);
+		QueryBackBuffers();
 
 		
 		// Sync
@@ -1683,11 +1702,7 @@ namespace edo::rhi
 			mFence.Reset();
 		}
 
-		for (size_t i = 0; i < mBackBuffers.size(); ++i)
-		{
-			EDO_LOG((L"Destroying Swapchain image [%1]...", i), Verbose, Edo.RHI.DX12.Swapchain, mBackBuffers[i].Get());
-			mBackBuffers[i].Reset();
-		}
+		ReleaseBackBuffers();
 
 		EDO_LOG(L"Destroying Swapchain...", Verbose, Edo.RHI.DX12.Swapchain, mHandle.Get());
 		mHandle.Reset();
@@ -1722,6 +1737,37 @@ namespace edo::rhi
 			// Set the fence value for the next frame.
 			mFenceValues[newFrameIndex] = fenceValue + 1;
 		}
+	}
+
+	void Swapchain::Resize(uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount)
+	{
+		EDO_ASSERT(mHandle, Edo.RHI.DX12.Swapchain, L"Can't resize a null swapchain!");
+
+		_newBufferingCount = _newBufferingCount != uint32_t(-1) ? _newBufferingCount : static_cast<uint32_t>(mBackBuffers.size());
+
+		ReleaseBackBuffers();
+
+		DXGI_FORMAT dxFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+
+		DXGI_SWAP_CHAIN_DESC dxDesc{};
+		const HRESULT hrDesc = mHandle->GetDesc(&dxDesc);
+		if (SUCCEEDED(hrDesc))
+		{
+			dxFormat = dxDesc.BufferDesc.Format;
+		}
+		else
+		{
+			EDO_LOG(L"Swapchain GetDesc failed! Fallback format to RGBA8_UNORM", Error, Edo.RHI.DX12.Swapchain);
+		}
+
+		mHandle->ResizeBuffers(_newBufferingCount, _newWidth, _newHeight, dxFormat, 0u);
+
+		mBackBuffers.resize(_newBufferingCount);
+		QueryBackBuffers();
+
+		// Skip Fence value for this frame index to reset WaitForSingleObject in next bufferingCount present.
+		const UINT frameIndex = mHandle->GetCurrentBackBufferIndex();
+		mFenceValues[frameIndex]++;
 	}
 
 
