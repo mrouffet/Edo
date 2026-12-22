@@ -30,7 +30,6 @@ namespace edo::UT::RHI
 
 		window = SDL_CreateWindow(windowName, windowSize.x, windowSize.y, 0);
 		SDL_SetWindowResizable(window, true);
-		SDL_SetWindowRelativeMouseMode(window, true);
 
 		surface = new rhi::SDL3SurfaceHandle(window);
 
@@ -56,15 +55,11 @@ namespace edo::UT::RHI
 			EDO_LOG("GLFW create window success.", Verbose, Edo.GLFW, window);
 		}
 
-		glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-
 		surface = new rhi::GLFWSurfaceHandle(window);
 
 #elif EDO_RHI_UT_SFML
 
 		window = sf::Window(sf::VideoMode({ windowSize.x, windowSize.y }), windowName);
-		window.setMouseCursorGrabbed(true);
-		window.setMouseCursorVisible(false);
 
 		surface = new rhi::SFMLSurfaceHandle(window);
 
@@ -84,28 +79,10 @@ namespace edo::UT::RHI
 
 		rhi::SwapchainDesc scDesc{
 			.bufferingCount = bufferingCount,
-			.surface = *surface
+			.surface = surface
 		};
 
 		swapchain.Create(device, scDesc);
-
-#if EDO_RHI_UT_SDL3
-		
-		// Resize handled by pollevent.
-
-#elif EDO_RHI_UT_GLFW
-		auto GLFWResizeCallback = [](GLFWwindow* _window, int _width, int _height) {
-			(void)_window;
-
-			device.WaitIdle();
-			swapchain.Resize(static_cast<uint32_t>(_width), static_cast<uint32_t>(_height));
-		};
-
-		glfwSetWindowSizeCallback(window, GLFWResizeCallback);
-#elif EDO_RHI_UT_SFML
-
-		// Resize handled by pollevent.
-#endif
 
 #endif // !defined(EDO_CI)
 	}

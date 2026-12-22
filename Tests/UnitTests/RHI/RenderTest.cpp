@@ -39,16 +39,11 @@ namespace edo::UT::RHI
 
 				#if EDO_RHI_UT_SDL3
 					SDL_Event e;
-					if (SDL_PollEvent(&e))
+					while (SDL_PollEvent(&e))
 					{
-						if (e.type == SDL_EVENT_WINDOW_RESIZED)
+						if ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.button == SDL_BUTTON_RIGHT)
 						{
-							int width = 0;
-							int height = 0;
-							SDL_GetWindowSize(window, &width, &height);
-
-							device.WaitIdle();
-							swapchain.Resize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+							SDL_SetWindowRelativeMouseMode(window, !SDL_GetWindowRelativeMouseMode(window));
 						}
 
 						if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_UP && e.key.key == SDLK_ESCAPE))
@@ -58,13 +53,18 @@ namespace edo::UT::RHI
 
 						if (e.type == SDL_EVENT_KEY_UP && e.key.key == SDLK_F1)
 						{
-							SDL_SetWindowRelativeMouseMode(window, !SDL_GetWindowRelativeMouseMode(window));
 						}
 					}
 				#elif EDO_RHI_UT_GLFW
 					glfwPollEvents();
 
-					// Resize handled by callback.
+					static bool bMouseRPressed = false;
+					if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS && !bMouseRPressed ||
+						glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_RELEASE && bMouseRPressed)
+					{
+						bMouseRPressed = !bMouseRPressed;
+						glfwSetInputMode(window, GLFW_CURSOR, bMouseRPressed ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+					}
 
 					static bool bEscPressed = false;
 					if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
@@ -85,16 +85,18 @@ namespace edo::UT::RHI
 					else if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_RELEASE && bF1Pressed)
 					{
 						bF1Pressed = false;
-						int mode = glfwGetInputMode(window, GLFW_CURSOR);
-						glfwSetInputMode(window, GLFW_CURSOR, mode == GLFW_CURSOR_DISABLED ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
 					}
 				#elif EDO_RHI_UT_SFML
 					while (const std::optional event = window.pollEvent())
 					{
-						if (const auto* resized = event->getIf<sf::Event::Resized>())
+						const auto* mouseP = event->getIf<sf::Event::MouseButtonPressed>();
+						const auto* mouseR = event->getIf<sf::Event::MouseButtonReleased>();
+						if (mouseP && mouseP->button == sf::Mouse::Button::Right || mouseR && mouseR->button == sf::Mouse::Button::Right)
 						{
-							device.WaitIdle();
-							swapchain.Resize(resized->size.x, resized->size.y);
+							static bool grabbed = true;
+							grabbed = !grabbed;
+							window.setMouseCursorGrabbed(grabbed);
+							window.setMouseCursorVisible(!grabbed);
 						}
 
 						if (const auto* keyR = event->getIf<sf::Event::KeyReleased>())
@@ -105,10 +107,6 @@ namespace edo::UT::RHI
 							}
 							if (keyR->scancode == sf::Keyboard::Scancode::F1)
 							{
-								static bool grabbed = true;
-								grabbed = !grabbed;
-								window.setMouseCursorGrabbed(grabbed);
-								window.setMouseCursorVisible(!grabbed);
 							}
 						}
 						if (event->is<sf::Event::Closed>())

@@ -474,7 +474,7 @@ namespace edo::rhi
 		inline void GetRenderSize(uint32_t& _width, uint32_t& _height) override final
 		{
 			int width, height;
-			glfwGetWindowSize(mHandle, &width, &height);
+			glfwGetFramebufferSize(mHandle, &width, &height);
 
 			_width = static_cast<uint32_t>(width);
 			_height = static_cast<uint32_t>(height);
@@ -502,10 +502,10 @@ namespace edo::rhi
 	class SFMLSurfaceHandle : public ISurfaceHandle
 	{
 	protected:
-		const sf::Window& mHandle;
+		sf::Window& mHandle;
 
 	public:
-		inline SFMLSurfaceHandle(const sf::Window& _window) noexcept :
+		inline SFMLSurfaceHandle(sf::Window& _window) noexcept :
 			mHandle{ _window }
 		{
 		}
@@ -541,7 +541,7 @@ namespace edo::rhi
 		uint32_t height = 0;
 		uint32_t bufferingCount = 3;
 		Format format = Format::RGBA8_sRGB;
-		ISurfaceHandle& surface;
+		ISurfaceHandle* surface = nullptr;
 	};
 
 	class Swapchain
@@ -553,12 +553,11 @@ namespace edo::rhi
 		HANDLE mFenceEvent = nullptr;
 		MComPtr<ID3D12Fence> mFence = nullptr;
 		std::vector<uint64_t> mFenceValues{ 0u };
-
-		void QueryBackBuffers();
-		void ReleaseBackBuffers();
 #endif // EDO_RHI_DX12
 
 #if EDO_RHI_VK
+		VkFormat mFormat = VK_FORMAT_R8G8B8A8_SRGB;
+
 		uint32_t mFrameIndex = uint32_t(-1);
 		uint32_t mImageIndex = uint32_t(-1);
 
@@ -577,9 +576,13 @@ namespace edo::rhi
 		*/
 		std::vector<Sync> mSyncs;
 
-		VkSurfaceKHR mSurface = VK_NULL_HANDLE;
+		VkSurfaceKHR mSurfaceKHR = VK_NULL_HANDLE;
 		VkSwapchainKHR mHandle = VK_NULL_HANDLE;
 
+		std::vector<VkImage> mBackBuffers;
+		std::vector<VkImageView> mBackBufferViews;
+
+		void RecreateSwapchainHandle(const Device& _device, uint32_t _width, uint32_t _height, uint32_t _buffCount);
 		void MoveToNextFrame(const Device& _device);
 
 	public:
@@ -588,13 +591,24 @@ namespace edo::rhi
 		inline VkSemaphore* GetPresentSemaphorePtr() { return &mSyncs[mImageIndex].present; }
 #endif // EDO_RHI_VK
 
+		ISurfaceHandle* mUserSurface = nullptr;
+
+		void QueryBackBuffers(const Device& _device);
+		void ReleaseBackBuffers(const Device& _device);
+
 	public:
 		void Create(const Device& _device, const SwapchainDesc& _desc);
 		void Destroy(const Device& _device);
 
-		void Present(const Device& _device);
+		void Present(Device& _device);
 
-		void Resize(uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount = uint32_t (-1));
+		/**
+		* Performs the Swapchain backbuffer resize and recreation.
+		* Can be called manually (e.g. in Window-API resize callback)
+		* or will be called automatically on Swapchain out-of-date event.
+		* Starts by calling Device.WaitIdle() internally.
+		*/
+		void Resize(Device& _device, uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount = uint32_t (-1));
 	};
 
 
@@ -1599,8 +1613,10 @@ namespace edo::rhi
 // #						SWAPCHAIN							#
 // ##############################################################
 
-	void Swapchain::QueryBackBuffers()
+	void Swapchain::QueryBackBuffers(const Device& _device)
 	{
+		(void)_device;
+
 		for (uint32_t i = 0; i < mBackBuffers.size(); ++i)
 		{
 			const HRESULT hrSwapChainGetBuffer = mHandle->GetBuffer(i, IID_PPV_ARGS(&mBackBuffers[i]));
@@ -1613,8 +1629,10 @@ namespace edo::rhi
 		}
 	}
 
-	void Swapchain::ReleaseBackBuffers()
+	void Swapchain::ReleaseBackBuffers(const Device& _device)
 	{
+		(void)_device;
+
 		for (size_t i = 0; i < mBackBuffers.size(); ++i)
 		{
 			EDO_LOG((L"Destroying Swapchain image [%1]...", i), Verbose, Edo.RHI.DX12.Swapchain, mBackBuffers[i].Get());
@@ -1627,13 +1645,14 @@ namespace edo::rhi
 
 	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
 	{
-		EDO_ASSERT(_desc.surface.IsValid(), Edo.RHI.DX12.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
+		EDO_ASSERT(_desc.surface && _desc.surface->IsValid(), Edo.RHI.DX12.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
+		mUserSurface = _desc.surface;
 
 		// Swapchain
 		{
 			uint32_t width = 0u;
 			uint32_t height = 0u;
-			_desc.surface.GetRenderSize(width, height);
+			mUserSurface->GetRenderSize(width, height);
 
 			width = _desc.width != 0u ? _desc.width : width;
 			height = _desc.height != 0u ? _desc.height : height;
@@ -1656,7 +1675,7 @@ namespace edo::rhi
 			};
 
 			MComPtr<IDXGISwapChain1> swapchain1;
-			const HRESULT hrSwapChainCreated = intl::gFactory->CreateSwapChainForHwnd(_device.gfxQueue.Get(), _desc.surface.GetHWND(), &descDX, nullptr, nullptr, &swapchain1);
+			const HRESULT hrSwapChainCreated = intl::gFactory->CreateSwapChainForHwnd(_device.gfxQueue.Get(), mUserSurface->GetHWND(), &descDX, nullptr, nullptr, &swapchain1);
 			EDO_DX12_ASSERT(hrSwapChainCreated, L"Create Swapchain failed!");
 
 			EDO_LOG(L"Create Swapchain success.", Verbose, Edo.RHI.DX12.Swapchain, swapchain1.Get());
@@ -1668,7 +1687,7 @@ namespace edo::rhi
 
 		// Query back buffers
 		mBackBuffers.resize(_desc.bufferingCount);
-		QueryBackBuffers();
+		QueryBackBuffers(_device);
 
 		
 		// Sync
@@ -1702,13 +1721,15 @@ namespace edo::rhi
 			mFence.Reset();
 		}
 
-		ReleaseBackBuffers();
+		ReleaseBackBuffers(_device);
 
 		EDO_LOG(L"Destroying Swapchain...", Verbose, Edo.RHI.DX12.Swapchain, mHandle.Get());
 		mHandle.Reset();
+
+		mUserSurface = nullptr;
 	}
 
-	void Swapchain::Present(const Device& _device)
+	void Swapchain::Present(Device& _device)
 	{
 		const UINT frameIndex = mHandle->GetCurrentBackBufferIndex();
 
@@ -1739,13 +1760,13 @@ namespace edo::rhi
 		}
 	}
 
-	void Swapchain::Resize(uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount)
+	void Swapchain::Resize(Device& _device, uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount)
 	{
 		EDO_ASSERT(mHandle, Edo.RHI.DX12.Swapchain, L"Can't resize a null swapchain!");
+		
+		_device.WaitIdle();
 
 		_newBufferingCount = _newBufferingCount != uint32_t(-1) ? _newBufferingCount : static_cast<uint32_t>(mBackBuffers.size());
-
-		ReleaseBackBuffers();
 
 		DXGI_FORMAT dxFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 
@@ -1760,11 +1781,29 @@ namespace edo::rhi
 			EDO_LOG(L"Swapchain GetDesc failed! Fallback format to RGBA8_UNORM", Error, Edo.RHI.DX12.Swapchain);
 		}
 
+		// Buffering count changed: Need full recreation to handles syncs resize.
+		if (_newBufferingCount != mBackBuffers.size())
+		{
+			const SwapchainDesc desc{
+				.width = _newWidth,
+				.height = _newHeight,
+				.bufferingCount = _newBufferingCount,
+				.format = dxFormat == DXGI_FORMAT_R8G8B8A8_UNORM ? Format::RGBA8_sRGB : intl::MapFormatFromDX(dxFormat),
+				.surface = mUserSurface
+			};
+
+			Destroy(_device);
+			Create(_device, desc);
+			return;
+		}
+
+		ReleaseBackBuffers(_device);
+
 		mHandle->ResizeBuffers(_newBufferingCount, _newWidth, _newHeight, dxFormat, 0u);
 
 		mBackBuffers.resize(_newBufferingCount);
-		QueryBackBuffers();
-
+		QueryBackBuffers(_device);
+		
 		// Skip Fence value for this frame index to reset WaitForSingleObject in next bufferingCount present.
 		const UINT frameIndex = mHandle->GetCurrentBackBufferIndex();
 		mFenceValues[frameIndex]++;
@@ -3423,7 +3462,7 @@ namespace edo::rhi
 	{
 		VkSurfaceKHR surfaceKHR = VK_NULL_HANDLE;
 
-		const bool bRes = const_cast<sf::Window&>(mHandle).createVulkanSurface(intl::gInstance, surfaceKHR);
+		const bool bRes = mHandle.createVulkanSurface(intl::gInstance, surfaceKHR);
 
 		if (!bRes)
 		{
@@ -3440,6 +3479,146 @@ namespace edo::rhi
 // ##############################################################
 // #						SWAPCHAIN							#
 // ##############################################################
+
+	void Swapchain::QueryBackBuffers(const Device& _device)
+	{
+		const uint32_t bufferingCount = static_cast<uint32_t>(mSyncs.size());
+		uint32_t imageNum = bufferingCount;
+
+		mBackBuffers.resize(bufferingCount);
+		mBackBufferViews.resize(bufferingCount);
+
+		std::string debugName;
+
+		// Images
+		{
+			const VkResult vrGetSwapchainImages = vkGetSwapchainImagesKHR(_device.Get(), mHandle, &imageNum, mBackBuffers.data());
+			EDO_ASSERT(vrGetSwapchainImages == VK_SUCCESS && imageNum == bufferingCount, Edo.RHI.VK.Swapchain, L"Query Swapchain Images failed!");
+
+			for (uint32_t i = 0; i < bufferingCount; ++i)
+			{
+				debugName = "Edo_Swapchain_BackBuffer[" + std::to_string(i) + ']';
+
+				EDO_RHI_VKSetDebugName(_device, mBackBuffers[i], debugName.c_str());
+				EDO_LOG(L"Created Swapchain backbuffer images success.", Verbose, Edo.RHI.VK.Swapchain, (L"\"%1\" [%2]", debugName, mBackBuffers[i]));
+			}
+		}
+
+
+		// Image Views
+		{
+			for (uint32_t i = 0; i < imageNum; ++i)
+			{
+				const VkImageViewCreateInfo imgViewCreateInfo{
+					.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+					.pNext = nullptr,
+					.flags = 0,
+					.image = mBackBuffers[i],
+					.viewType = VK_IMAGE_VIEW_TYPE_2D,
+					.format = mFormat,
+					.components{
+						.r = VK_COMPONENT_SWIZZLE_IDENTITY,
+						.g = VK_COMPONENT_SWIZZLE_IDENTITY,
+						.b = VK_COMPONENT_SWIZZLE_IDENTITY,
+						.a = VK_COMPONENT_SWIZZLE_IDENTITY
+					},
+					.subresourceRange{
+						.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+						.baseMipLevel = 0,
+						.levelCount = 1,
+						.baseArrayLayer = 0,
+						.layerCount = 1,
+					}
+				};
+
+				const VkResult vrImageViewCreated = vkCreateImageView(_device.Get(), &imgViewCreateInfo, nullptr, &mBackBufferViews[i]);
+				EDO_VK_ASSERT(vrImageViewCreated, L"Create Swapchain ImageView failed!");
+
+				debugName = "Edo_Swapchain_BackBufferView[" + std::to_string(i) + ']';
+
+				EDO_RHI_VKSetDebugName(_device, mBackBufferViews[i], debugName.c_str());
+				EDO_LOG(L"Create Swapchain ImageView success.", Verbose, Edo.RHI.VK.Swapchain, (L"\"%1\" [%2]", debugName, mBackBufferViews[i]));
+			}
+		}
+	}
+
+	void Swapchain::ReleaseBackBuffers(const Device& _device)
+	{
+		// ImageViews
+		{
+			for (size_t i = 0; i < mBackBufferViews.size(); ++i)
+			{
+				vkDestroyImageView(_device.Get(), mBackBufferViews[i], nullptr);
+				EDO_LOG(L"Destroy Swapchain ImageView success", Verbose, Edo.RHI.VK.Swapchain, mBackBufferViews[i]);
+				mBackBufferViews[i] = VK_NULL_HANDLE;
+			}
+
+			mBackBufferViews.clear();
+		}
+
+
+		// Images
+		{
+			for (size_t i = 0; i < mBackBuffers.size(); ++i)
+			{
+				// Do not destroy swapchain images manually, they are already attached to VkSwapchain lifetime.
+
+				EDO_LOG((L"Destroy Swapchain backbuffer image [%1] success", i), Verbose, Edo.RHI.VK.Swapchain, mBackBuffers[i]);
+				mBackBuffers[i] = VK_NULL_HANDLE;
+			}
+
+			mBackBuffers.clear();
+		}
+	}
+
+	void Swapchain::RecreateSwapchainHandle(const Device& _device, uint32_t _width, uint32_t _height, uint32_t _buffCount)
+	{
+		VkSwapchainKHR oldHandle = mHandle;
+
+		const intl::QueueFamilyInfo& quFamInfo = _device.GetQueueFamilyInfo();
+
+		const uint32_t quFamIndices[]
+		{
+			quFamInfo.gfx.index,
+			quFamInfo.present.index,
+		};
+
+		const bool bConcurrQu = quFamIndices[0] != quFamIndices[1];
+
+		const VkSwapchainCreateInfoKHR descVK{
+			.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+			.pNext = nullptr,
+			.flags = 0u,
+			.surface = mSurfaceKHR,
+			.minImageCount = _buffCount,
+			.imageFormat = mFormat,
+			.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+			.imageExtent = VkExtent2D{ _width, _height },
+			.imageArrayLayers = 1u,
+			.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+			.imageSharingMode = bConcurrQu ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+			.queueFamilyIndexCount = bConcurrQu ? 2u : 1u,
+			.pQueueFamilyIndices = quFamIndices,
+			.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
+			.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+			.presentMode = VK_PRESENT_MODE_FIFO_KHR,
+			.clipped = VK_TRUE,
+			.oldSwapchain = oldHandle,
+		};
+
+		const VkResult vrSwapchainCreated = vkCreateSwapchainKHR(_device.Get(), &descVK, nullptr, &mHandle);
+		EDO_VK_ASSERT(vrSwapchainCreated, L"Create Swapchain failed!");
+
+		EDO_RHI_VKSetDebugName(_device, mHandle, "Edo_Swapchain");
+
+		EDO_LOG(L"Create Swapchain success.", Verbose, Edo.RHI.VK.Swapchain, mHandle);
+
+		if (oldHandle != VK_NULL_HANDLE)
+		{
+			vkDestroySwapchainKHR(_device.Get(), oldHandle, nullptr);
+			EDO_LOG(L"Destroy Old Swapchain success", Verbose, Edo.RHI.VK.Swapchain, oldHandle);
+		}
+	}
 
 	void Swapchain::MoveToNextFrame(const Device& _device)
 	{
@@ -3458,21 +3637,24 @@ namespace edo::rhi
 
 	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
 	{
-		EDO_ASSERT(_desc.surface.IsValid(), Edo.RHI.VK.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
+		EDO_ASSERT(_desc.surface && _desc.surface->IsValid(), Edo.RHI.VK.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
+		mUserSurface = _desc.surface;
 
 		// Surface
 		{
-			mSurface = _desc.surface.CreateVkSurfaceKHR();
-			EDO_RHI_VKSetDebugName(_device, mSurface, "Edo_Surface");
+			mSurfaceKHR = mUserSurface->CreateVkSurfaceKHR();
+			EDO_RHI_VKSetDebugName(_device, mSurfaceKHR, "Edo_Surface");
 
-			EDO_LOG(L"Create Surface success.", Verbose, Edo.RHI.VK.Swapchain, mSurface);	
+			EDO_LOG(L"Create Surface success.", Verbose, Edo.RHI.VK.Swapchain, mSurfaceKHR);
 		}
 
 		// Swapchain
 		{
+			mFormat = intl::MapFormatToVK(_desc.format);
+
 			uint32_t width = 0u;
 			uint32_t height = 0u;
-			_desc.surface.GetRenderSize(width, height);
+			mUserSurface->GetRenderSize(width, height);
 
 			width = _desc.width != 0u ? _desc.width : width;
 			height = _desc.height != 0u ? _desc.height : height;
@@ -3480,43 +3662,7 @@ namespace edo::rhi
 			EDO_ASSERT(width != 0u, Edo.RHI.VK.Swapchain, L"Swapchain width must be greater than 0!");
 			EDO_ASSERT(height != 0u, Edo.RHI.VK.Swapchain, L"Swapchain height must be greater than 0!");
 
-			const intl::QueueFamilyInfo& quFamInfo = _device.GetQueueFamilyInfo();
-
-			const uint32_t quFamIndices[]
-			{
-				quFamInfo.gfx.index,
-				quFamInfo.present.index,
-			};
-
-			const bool bConcurrQu = quFamIndices[0] != quFamIndices[1];
-
-			const VkSwapchainCreateInfoKHR descVK{
-				.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-				.pNext = nullptr,
-				.flags = 0u,
-				.surface = mSurface,
-				.minImageCount = _desc.bufferingCount,
-				.imageFormat = intl::MapFormatToVK(_desc.format),
-				.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-				.imageExtent = VkExtent2D{ width, height },
-				.imageArrayLayers = 1u,
-				.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-				.imageSharingMode = bConcurrQu ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
-				.queueFamilyIndexCount = bConcurrQu ? 2u : 1u,
-				.pQueueFamilyIndices = quFamIndices,
-				.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-				.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-				.presentMode = VK_PRESENT_MODE_FIFO_KHR,
-				.clipped = VK_TRUE,
-				.oldSwapchain = VK_NULL_HANDLE,
-			};
-
-			const VkResult vrSwapchainCreated = vkCreateSwapchainKHR(_device.Get(), &descVK, nullptr, &mHandle);
-			EDO_VK_ASSERT(vrSwapchainCreated, L"Create Swapchain failed!");
-
-			EDO_RHI_VKSetDebugName(_device, mHandle, "Edo_Swapchain");
-
-			EDO_LOG(L"Create Swapchain success.", Verbose, Edo.RHI.VK.Swapchain, mHandle);
+			RecreateSwapchainHandle(_device, width, height, _desc.bufferingCount);
 		}
 
 
@@ -3542,17 +3688,19 @@ namespace edo::rhi
 
 				const VkResult vrAcqSemaphoreCreated = vkCreateSemaphore(_device.Get(), &semInfo, nullptr, &sync.acquire);
 				EDO_VK_ASSERT(vrAcqSemaphoreCreated, (L"Create Swapchain Acquire Semaphore [%1] failed!", i));
-				EDO_RHI_VKSetDebugName(_device, sync.acquire, ("Edo_Swapchain_AcqSem_" + std::to_string(i)).c_str());
+				EDO_RHI_VKSetDebugName(_device, sync.acquire, ("Edo_Swapchain_AcqSem[" + std::to_string(i) + ']').c_str());
 
 				const VkResult vrPresSemaphoreCreated = vkCreateSemaphore(_device.Get(), &semInfo, nullptr, &sync.present);
 				EDO_VK_ASSERT(vrPresSemaphoreCreated, (L"Create Swapchain Present Semaphore [%1] failed!", i));
-				EDO_RHI_VKSetDebugName(_device, sync.present, ("Edo_Swapchain_PresSem_" + std::to_string(i)).c_str());
+				EDO_RHI_VKSetDebugName(_device, sync.present, ("Edo_Swapchain_PresSem[" + std::to_string(i) + ']').c_str());
 
 				const VkResult vrFenceCreated = vkCreateFence(_device.Get(), &fenceInfo, nullptr, &sync.fence);
 				EDO_VK_ASSERT(vrFenceCreated, (L"Create Swapchain Fence [%1] failed!", i));
-				EDO_RHI_VKSetDebugName(_device, sync.fence, ("Edo_Swapchain_Fence_" + std::to_string(i)).c_str());
+				EDO_RHI_VKSetDebugName(_device, sync.fence, ("Edo_Swapchain_Fence[" + std::to_string(i) + ']').c_str());
 			}
 		}
+
+		QueryBackBuffers(_device);
 
 		// Initialize frame 0
 		MoveToNextFrame(_device);
@@ -3560,6 +3708,8 @@ namespace edo::rhi
 
 	void Swapchain::Destroy(const Device& _device)
 	{
+		ReleaseBackBuffers(_device);
+
 		// Sync
 		{
 			for (auto& sync : mSyncs)
@@ -3587,13 +3737,15 @@ namespace edo::rhi
 
 		// Surface
 		{
-			vkDestroySurfaceKHR(intl::gInstance, mSurface, nullptr);
-			EDO_LOG(L"Destroy Surface success", Verbose, Edo.RHI.VK.Swapchain, mSurface);
-			mSurface = VK_NULL_HANDLE;
+			vkDestroySurfaceKHR(intl::gInstance, mSurfaceKHR, nullptr);
+			EDO_LOG(L"Destroy Surface success", Verbose, Edo.RHI.VK.Swapchain, mSurfaceKHR);
+			mSurfaceKHR = VK_NULL_HANDLE;
 		}
+
+		mUserSurface = nullptr;
 	}
 
-	void Swapchain::Present(const Device& _device)
+	void Swapchain::Present(Device& _device)
 	{
 		const VkPresentInfoKHR presentInfo{
 			.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -3607,10 +3759,54 @@ namespace edo::rhi
 		};
 
 		const VkResult vrQueuePresent = vkQueuePresentKHR(_device.presentQueue.Get(), &presentInfo);
-		if (vrQueuePresent != VK_SUCCESS)
+		if (vrQueuePresent == VK_ERROR_OUT_OF_DATE_KHR || vrQueuePresent == VK_SUBOPTIMAL_KHR)
+		{
+			uint32_t newWidth = 0u;
+			uint32_t newHeight = 0u;
+			mUserSurface->GetRenderSize(newWidth, newHeight);
+
+			Resize(_device, newWidth, newHeight);
+
+			return;
+		}
+		else if (vrQueuePresent != VK_SUCCESS)
 		{
 			EDO_LOG(L"Failed to submit present queue!", Error, Edo.RHI.VK.Swapchain, (L"Error code: %1", vrQueuePresent));
 		}
+
+		MoveToNextFrame(_device);
+	}
+
+	void Swapchain::Resize(Device& _device, uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount)
+	{
+		EDO_ASSERT(mHandle, Edo.RHI.VK.Swapchain, L"Can't resize a null swapchain!");
+
+		_device.WaitIdle();
+
+		_newBufferingCount = _newBufferingCount != uint32_t(-1) ? _newBufferingCount : static_cast<uint32_t>(mBackBuffers.size());
+
+		// Buffering count changed: Need full recreation to handles syncs resize.
+		if (_newBufferingCount != mBackBuffers.size())
+		{
+			const SwapchainDesc desc{
+				.width = _newWidth,
+				.height = _newHeight,
+				.bufferingCount = _newBufferingCount,
+				.format = intl::MapFormatFromVK(mFormat),
+				.surface = mUserSurface
+			};
+
+			Destroy(_device);
+			Create(_device, desc);
+
+			return;
+		}
+
+		ReleaseBackBuffers(_device);
+
+		RecreateSwapchainHandle(_device, _newWidth, _newHeight, _newBufferingCount);
+
+		QueryBackBuffers(_device);
 
 		MoveToNextFrame(_device);
 	}
