@@ -74,6 +74,10 @@
 
 #include <wrl.h>
 
+#if __has_include(<commctrl.h>)
+	#include <commctrl.h>	// WinProcEvent
+#endif
+
 namespace edo::rhi
 {
 	template <typename T>
@@ -542,7 +546,16 @@ namespace edo::rhi
 		uint32_t width = 0;
 		uint32_t height = 0;
 		uint32_t bufferingCount = 3;
+
+		/**
+		* Let the Swapchain handles out-of-date error and perform resize.
+		* 
+		* DX12: requires link to `comctl32.lib`
+		*/
+		bool bAutoResize = true;
+
 		Format format = Format::RGBA8_sRGB;
+		
 		ISurfaceHandle* surface = nullptr;
 	};
 
@@ -594,21 +607,24 @@ namespace edo::rhi
 #endif // EDO_RHI_VK
 
 		ISurfaceHandle* mUserSurface = nullptr;
+		
+		bool bAutoResize = true;
 
 		void QueryBackBuffers(const Device& _device);
 		void ReleaseBackBuffers(const Device& _device);
 
 	public:
-		void Create(const Device& _device, const SwapchainDesc& _desc);
-		void Destroy(const Device& _device);
+		void Create(Device& _device, const SwapchainDesc& _desc);
+		void Destroy(Device& _device);
 
 		void Present(Device& _device);
 
 		/**
-		* Performs the Swapchain backbuffer resize and recreation.
-		* Can be called manually (e.g. in Window-API resize callback)
-		* or will be called automatically on Swapchain out-of-date event.
-		* Starts by calling Device.WaitIdle() internally.
+		* Performs the Swapchain backbuffer resize and recreation (Device.WaitIdle() called internally).
+		* Can be called manually (e.g. in Window-API resize callback).
+		* 
+		* DX12: requires link to `comctl32.lib` to automatically catch Swapchain out-of-date event.
+		* Vulkan: Called automatically on Swapchain out-of-date event.
 		*/
 		void Resize(Device& _device, uint32_t _newWidth, uint32_t _newHeight, uint32_t _newBufferingCount = uint32_t (-1));
 	};
@@ -1620,6 +1636,49 @@ namespace edo::rhi
 // #						SWAPCHAIN							#
 // ##############################################################
 
+	namespace intl
+	{
+	#if __has_include(<commctrl.h>)
+		static constexpr uint64_t gWinSubClassDataID = 0x290C04B38EE54D33; // UUID
+
+		struct WinSubClassData
+		{
+			Device& device;
+			Swapchain& swapchain;
+		};
+
+		/**
+		* DXGI Swapchain presentation is tightly coupled to Window.
+		* DX12 Swapchain do not handles out-of-date event by default: fallback to the Windows API
+		*/
+		LRESULT CALLBACK SubclassProc(HWND _hwnd, UINT _msg, WPARAM _wparam, LPARAM _lparam,
+			UINT_PTR _subclassID, DWORD_PTR _userData)
+		{
+			(void)_subclassID;
+
+			WinSubClassData& data = *reinterpret_cast<WinSubClassData*>(_userData);
+
+			switch (_msg)
+			{
+				case WM_SIZE:
+				{
+					UINT width = LOWORD(_lparam);
+					UINT height = HIWORD(_lparam);
+
+					if (_wparam != SIZE_MINIMIZED)
+					{
+						data.swapchain.Resize(data.device, width, height);
+					}
+
+					break;
+				}
+			}
+
+			return DefSubclassProc(_hwnd, _msg, _wparam, _lparam);
+		}
+	#endif
+	}
+
 	void Swapchain::QueryBackBuffers(const Device& _device)
 	{
 		(void)_device;
@@ -1650,10 +1709,24 @@ namespace edo::rhi
 	}
 
 
-	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
+	void Swapchain::Create(Device& _device, const SwapchainDesc& _desc)
 	{
 		EDO_ASSERT(_desc.surface && _desc.surface->IsValid(), Edo.RHI.DX12.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
 		mUserSurface = _desc.surface;
+		bAutoResize = _desc.bAutoResize;
+
+		if(_desc.bAutoResize)
+		{
+		#if __has_include(<commctrl.h>)
+			/**
+			* Attach Window custom sub-class to catch swapchain out-of-date event and trigger resize.
+			*/
+
+			SetWindowSubclass(mUserSurface->GetHWND(), intl::SubclassProc, intl::gWinSubClassDataID, reinterpret_cast<DWORD_PTR>(new intl::WinSubClassData(_device, *this)));
+		#else
+			EDO_LOG(L"Swapchain argument `bAutoResize` set to `true` but missing link to `commctrl.lib`. AutoResize will be disabled", Error, Edo.RHI.DX12.Swapchain);
+		#endif
+		}
 
 		// Swapchain
 		{
@@ -1714,10 +1787,8 @@ namespace edo::rhi
 		}
 	}
 
-	void Swapchain::Destroy(const Device& _device)
+	void Swapchain::Destroy(Device& _device)
 	{
-		(void)_device;
-
 		// Sync
 		{
 			CloseHandle(mFenceEvent);
@@ -1732,6 +1803,25 @@ namespace edo::rhi
 
 		EDO_LOG(L"Destroying Swapchain...", Verbose, Edo.RHI.DX12.Swapchain, mHandle.Get());
 		mHandle.Reset();
+
+
+		// Window
+	#if __has_include(<commctrl.h>)
+		{
+			intl::WinSubClassData* data = nullptr;
+			bool bResult = GetWindowSubclass(mUserSurface->GetHWND(), intl::SubclassProc, intl::gWinSubClassDataID, reinterpret_cast<DWORD_PTR*>(&data));
+
+			if (bResult)
+			{
+				if (data)
+				{
+					delete data;
+				}
+
+				RemoveWindowSubclass(mUserSurface->GetHWND(), intl::SubclassProc, intl::gWinSubClassDataID);
+			}
+		}
+	#endif
 
 		mUserSurface = nullptr;
 	}
@@ -1795,6 +1885,7 @@ namespace edo::rhi
 				.width = _newWidth,
 				.height = _newHeight,
 				.bufferingCount = _newBufferingCount,
+				.bAutoResize = bAutoResize,
 				.format = dxFormat == DXGI_FORMAT_R8G8B8A8_UNORM ? Format::RGBA8_sRGB : intl::MapFormatFromDX(dxFormat),
 				.surface = mUserSurface
 			};
@@ -3648,10 +3739,11 @@ namespace edo::rhi
 	}
 
 
-	void Swapchain::Create(const Device& _device, const SwapchainDesc& _desc)
+	void Swapchain::Create(Device& _device, const SwapchainDesc& _desc)
 	{
 		EDO_ASSERT(_desc.surface && _desc.surface->IsValid(), Edo.RHI.VK.Swapchain, L"Valid Surface handle must be provided for Swapchain creation!");
 		mUserSurface = _desc.surface;
+		bAutoResize = _desc.bAutoResize;
 
 		// Surface
 		{
@@ -3719,7 +3811,7 @@ namespace edo::rhi
 		MoveToNextFrame(_device);
 	}
 
-	void Swapchain::Destroy(const Device& _device)
+	void Swapchain::Destroy(Device& _device)
 	{
 		ReleaseBackBuffers(_device);
 
@@ -3772,7 +3864,7 @@ namespace edo::rhi
 		};
 
 		const VkResult vrQueuePresent = vkQueuePresentKHR(_device.presentQueue.Get(), &presentInfo);
-		if (vrQueuePresent == VK_ERROR_OUT_OF_DATE_KHR || vrQueuePresent == VK_SUBOPTIMAL_KHR)
+		if ((vrQueuePresent == VK_ERROR_OUT_OF_DATE_KHR || vrQueuePresent == VK_SUBOPTIMAL_KHR) && bAutoResize)
 		{
 			uint32_t newWidth = 0u;
 			uint32_t newHeight = 0u;
@@ -3805,6 +3897,7 @@ namespace edo::rhi
 				.width = _newWidth,
 				.height = _newHeight,
 				.bufferingCount = _newBufferingCount,
+				.bAutoResize = bAutoResize,
 				.format = intl::MapFormatFromVK(mFormat),
 				.surface = mUserSurface
 			};

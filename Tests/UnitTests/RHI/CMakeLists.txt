@@ -62,7 +62,7 @@ function(EDO_CreateRHI_UT _gfx _win)
 		target_compile_definitions(${_target} PUBLIC EDO_RHI_UT_DX12=1)
 
 		target_link_libraries(${_target}
-			PRIVATE d3d12.lib dxgi.lib dxguid.lib dxcompiler.lib
+			PRIVATE d3d12.lib dxgi.lib dxguid.lib dxcompiler.lib comctl32.lib
 		)
 
 		EDO_CopyDXCRuntimeBinaries(${_target})
