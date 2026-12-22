@@ -260,6 +260,7 @@ namespace edo::rhi
 
 			QueueInfo gfx{};
 			QueueInfo cmp{};
+			QueueInfo copy{};
 			QueueInfo present{};
 
 			std::vector<VkDeviceQueueCreateInfo> GenerateCreateInfo() const;
@@ -280,7 +281,7 @@ namespace edo::rhi
 		uint32_t mFenceValue = 1u;
 
 	public:
-		void Create(const Device& _device, const std::wstring& _debugName = L"");
+		void Create(const Device& _device, D3D12_COMMAND_LIST_TYPE _type, const std::wstring& _debugName = L"");
 
 		inline ID3D12CommandQueue* Get() const { return mHandle.Get(); }
 		inline ID3D12CommandQueue* operator->() const { return mHandle.Get(); }
@@ -348,6 +349,7 @@ namespace edo::rhi
 	public:
 		Queue gfxQueue;
 		Queue cmpQueue;
+		Queue copyQueue;
 
 		void Create(class ISurfaceHandle* _surface = nullptr);
 		void Destroy();
@@ -1286,12 +1288,12 @@ namespace edo::rhi
 // #						QUEUE								#
 // ##############################################################
 
-	void Queue::Create(const Device& _device, const std::wstring& _debugName)
+	void Queue::Create(const Device& _device, D3D12_COMMAND_LIST_TYPE _type, const std::wstring& _debugName)
 	{
 		// Queue
 		{
 			const D3D12_COMMAND_QUEUE_DESC descDX{
-				.Type = D3D12_COMMAND_LIST_TYPE_DIRECT,
+				.Type = _type,
 				.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
 			};
 
@@ -1505,8 +1507,9 @@ namespace edo::rhi
 		
 		// Queues
 		{
-			gfxQueue.Create(*this, L"GFX");
-			cmpQueue.Create(*this, L"CMP");
+			gfxQueue.Create(*this, D3D12_COMMAND_LIST_TYPE_DIRECT, L"GFX");
+			cmpQueue.Create(*this, D3D12_COMMAND_LIST_TYPE_COMPUTE, L"CMP");
+			copyQueue.Create(*this, D3D12_COMMAND_LIST_TYPE_COPY, L"Copy");
 		}
 	}
 
@@ -1518,6 +1521,7 @@ namespace edo::rhi
 		{
 			gfxQueue.Destroy(*this);
 			cmpQueue.Destroy(*this);
+			copyQueue.Destroy(*this);
 		}
 
 	#if EDO_CONFIG_DEBUG
@@ -1550,19 +1554,22 @@ namespace edo::rhi
 		// Schedule a Signal command in queues.
 		gfxQueue.mHandle->Signal(gfxQueue.mFence.Get(), gfxQueue.mFenceValue);
 		cmpQueue.mHandle->Signal(cmpQueue.mFence.Get(), cmpQueue.mFenceValue);
+		copyQueue.mHandle->Signal(copyQueue.mFence.Get(), copyQueue.mFenceValue);
 
 
 		// Wait until the fence has been processed.
 		gfxQueue.mFence->SetEventOnCompletion(gfxQueue.mFenceValue, gfxQueue.mFenceEvent);
 		cmpQueue.mFence->SetEventOnCompletion(cmpQueue.mFenceValue, cmpQueue.mFenceEvent);
+		copyQueue.mFence->SetEventOnCompletion(copyQueue.mFenceValue, copyQueue.mFenceEvent);
 
-		HANDLE fenceEvents[] = { gfxQueue.mFenceEvent, cmpQueue.mFenceEvent };
+		HANDLE fenceEvents[] = { gfxQueue.mFenceEvent, cmpQueue.mFenceEvent, copyQueue.mFenceEvent };
 		WaitForMultipleObjectsEx(__edo_countof(fenceEvents), fenceEvents, TRUE, INFINITE, false);
 
 
 		// Increment for next use.
 		++gfxQueue.mFenceValue;
 		++cmpQueue.mFenceValue;
+		++copyQueue.mFenceValue;
 	}
 
 
@@ -3128,10 +3135,7 @@ namespace edo::rhi
 	{
 		vkGetDeviceQueue(_device.Get(), _queue.index, _queue.offset, &mHandle);
 
-		std::string queueName = _debugName;
-#ifdef EDO_SH_DEBUG_GUARD
-		queueName = edo::StringFormat("Edo_%1_Queue", _debugName);
-#endif // EDO_SH_DEBUG_GUARD
+		const std::string queueName = "Edo_" + _debugName + "_Queue";
 		EDO_RHI_VKSetDebugName(_device, mHandle, queueName.c_str());
 
 		EDO_LOG((L"Create %1 Queue success.", _debugName), Verbose, Edo.RHI.VK.Queue, (L"\"%1\" [%2]", queueName, mHandle));
@@ -3301,7 +3305,13 @@ namespace edo::rhi
 							}
 						}
 
-						else if (quFamInfo.cmp.index == uint32_t(-1) && (vkQuFamProp.queueFlags & VK_QUEUE_COMPUTE_BIT) && queueCount >= 1u)
+						if (quFamInfo.copy.index == uint32_t(-1) && (vkQuFamProp.queueFlags & VK_QUEUE_TRANSFER_BIT) && queueCount >= 1u)
+						{
+							quFamInfo.copy.index = i;
+							quFamInfo.copy.offset = vkQuFamProp.queueCount - queueCount--;
+						}
+
+						if (quFamInfo.cmp.index == uint32_t(-1) && (vkQuFamProp.queueFlags & VK_QUEUE_COMPUTE_BIT) && queueCount >= 1u)
 						{
 							quFamInfo.cmp.index = i;
 							quFamInfo.cmp.offset = vkQuFamProp.queueCount - queueCount--;
@@ -3316,6 +3326,7 @@ namespace edo::rhi
 						bCompleted =
 							quFamInfo.gfx.index != uint32_t(-1) &&
 							quFamInfo.cmp.index != uint32_t(-1) &&
+							quFamInfo.copy.index != uint32_t(-1) &&
 							(vkSurface != VK_NULL_HANDLE ? quFamInfo.present.index != uint32_t(-1) : true);
 
 						if (bCompleted)
@@ -3370,6 +3381,7 @@ namespace edo::rhi
 
 			gfxQueue.Create(*this, mQuFamInfo.gfx, "GFX");
 			cmpQueue.Create(*this, mQuFamInfo.cmp, "CMP");
+			copyQueue.Create(*this, mQuFamInfo.copy, "Copy");
 
 			if (_surface)
 			{
@@ -3382,6 +3394,7 @@ namespace edo::rhi
 	{
 		gfxQueue.Destroy(*this);
 		cmpQueue.Destroy(*this);
+		copyQueue.Destroy(*this);
 		presentQueue.Destroy(*this);
 
 		vkDestroyDevice(mHandle, nullptr);
