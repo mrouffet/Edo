@@ -49,6 +49,13 @@
 namespace edo::thread
 {
 // ##############################################################
+// #						JOB									#
+// ##############################################################
+
+	using Job = void(*)();
+
+
+// ##############################################################
 // #				Single-Producer:Single-Consumer				#
 // ##############################################################
 
@@ -118,6 +125,46 @@ namespace edo::thread
 		*/
 		bool TryPop(T& _obj);
 	};
+
+
+	/**
+	* Single-Producer:Single-Consumer Thread pool class
+	*/
+	class ThreadPoolSPSC
+	{
+		std::thread mWorker;
+
+		Job* mJobs = nullptr;
+
+		alignas(std::hardware_destructive_interference_size) std::atomic<uint64_t> mPushCursor = 0u;
+		alignas(std::hardware_destructive_interference_size) std::atomic<uint64_t> mPopCursor = 0u;
+
+		static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+		/// Exclusive to producer-thread
+		alignas(std::hardware_destructive_interference_size) uint64_t mCachedPopIndex = 0u;
+
+#if EDO_CONFIG_DEBUG
+		const std::thread::id mProducerID;
+#endif
+
+		bool IsRingFull(uint64_t _push, uint64_t _pop) const noexcept;
+		bool IsRingEmpty(uint64_t _push, uint64_t _pop) const noexcept;
+
+		void Pop(Job& _job, uint64_t& _cachedPushIndex);
+
+		void WorkerUpdate();
+
+	public:
+		const uint64_t capacity;
+
+		ThreadPoolSPSC(uint64_t _ringSize = 64u);
+		~ThreadPoolSPSC();
+
+		void Push(Job _job);
+	};
+
+
 // ##############################################################################################################################
 //															IMPLEMENTATION														#
 // ##############################################################################################################################
@@ -160,6 +207,7 @@ namespace edo::thread
 	{
 		return _push == _pop;
 	}
+
 
 	template <typename T>
 	template <typename... Args>
@@ -263,6 +311,135 @@ namespace edo::thread
 
 		return true;
 	}
+
+
+#ifdef EDO_THEAD_IMPLEMENTATION
+
+	ThreadPoolSPSC::ThreadPoolSPSC(uint64_t _ringSize) :
+#if EDO_CONFIG_DEBUG
+		mProducerID{ std::this_thread::get_id() },
+#endif
+		capacity{ _ringSize }
+	{
+		mJobs = static_cast<Job*>(::operator new(capacity * sizeof(Job)));
+		mWorker = std::thread(&ThreadPoolSPSC::WorkerUpdate, this);
+	}
+
+	ThreadPoolSPSC::~ThreadPoolSPSC()
+	{
+		// Wait for ring empty
+
+		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
+
+		while (!IsRingEmpty(pushIndex, popIndex))
+		{
+			mPopCursor.wait(popIndex, std::memory_order_acquire);
+			popIndex = mPopCursor.load(std::memory_order_acquire);
+		}
+
+		mPushCursor.store(uint64_t(-1), std::memory_order_release);
+		mPushCursor.notify_one();
+		
+		if(mWorker.joinable())
+			mWorker.join();
+
+		::operator delete(mJobs);
+	}
+
+
+	bool ThreadPoolSPSC::IsRingFull(uint64_t _push, uint64_t _pop) const noexcept
+	{
+		return _push - _pop >= capacity;
+	}
+
+	bool ThreadPoolSPSC::IsRingEmpty(uint64_t _push, uint64_t _pop) const noexcept
+	{
+		return _push == _pop;
+	}
+
+
+	void ThreadPoolSPSC::Push(Job _job)
+	{
+		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"Push() called from another thread than the Pool owner! Single-Producer must always call push from the same thread.");
+
+		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+
+		if (IsRingFull(pushIndex, mCachedPopIndex))
+		{
+			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+
+			while (IsRingFull(pushIndex, mCachedPopIndex))
+			{
+				mPopCursor.wait(mCachedPopIndex, std::memory_order_acquire);
+				mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+			}
+		}
+
+		const uint64_t index = pushIndex % capacity;
+		new(&mJobs[index]) Job(_job);
+
+		mPushCursor.store(pushIndex + 1, std::memory_order_release);
+		mPushCursor.notify_one();
+	}
+
+	void ThreadPoolSPSC::Pop(Job& _job, uint64_t& _cachedPushIndex)
+	{
+		const uint64_t popIndex = mPopCursor.load(std::memory_order_relaxed);
+
+		if (IsRingEmpty(_cachedPushIndex, popIndex))
+		{
+			_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+
+			while (IsRingEmpty(_cachedPushIndex, popIndex))
+			{
+				mPushCursor.wait(_cachedPushIndex, std::memory_order_acquire);
+				_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+
+				if (_cachedPushIndex == uint64_t(-1))
+				{
+					// Thread requested to stop.
+					return;
+				}
+			}
+		}
+
+		const uint64_t index = popIndex % capacity;
+
+		_job = std::move(mJobs[index]);
+
+		mJobs[index].~Job();
+
+		mPopCursor.store(popIndex + 1, std::memory_order_release);
+		mPopCursor.notify_one();
+	}
+
+
+	void ThreadPoolSPSC::WorkerUpdate()
+	{
+		Job job = nullptr;
+
+		/// Exclusive to consumer-thread
+		alignas(std::hardware_destructive_interference_size) uint64_t cachedPushIndex = 0u;
+
+		while (true)
+		{
+			Pop(job, cachedPushIndex);
+
+			if (cachedPushIndex == uint64_t(-1))
+			{
+				return;
+			}
+
+			if (job)
+			{
+				job();
+				job = nullptr;
+			}
+		}
+	}
+
+#endif // EDO_THEAD_IMPLEMENTATION
 }
 
 #if _MSC_VER
