@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Maxime "mrouffet" ROUFFET. All Rights Reserved.
 
+#include <chrono>
+using namespace std::literals;
+
 #define EDO_DEBUG_IMPLEMENTATION
 #include <edo_debug.hpp>
 
-#define EDO_THEAD_IMPLEMENTATION
+#define EDO_THREAD_IMPLEMENTATION
 #include <edo_thread.hpp>
 using namespace edo::thread;
 
@@ -16,18 +19,20 @@ int main()
 		static RingBufferSPSC<uint32_t> fifo;
 
 		auto Consume = [](std::stop_token _st) {
-			uint64_t cache = intl::InvalidUI64;
+			uint64_t cache = 0u;
 
-			while (true)
+			while (!_st.stop_requested())
 			{
 				uint32_t i = uint32_t(-1);
 
-				fifo.Pop(i, _st, cache);
-
-				if (_st.stop_requested())
-					return;
-
-				EDO_LOG(i);
+				if (fifo.TryPop(i, cache))
+				{
+					EDO_LOG(i);
+				}
+				else
+				{
+					std::this_thread::yield();
+				}
 			}
 		};
 
@@ -39,19 +44,18 @@ int main()
 		}
 
 		fifo.PWaitEmpty();
-		fifo.PReset();
 
 		for (int i = 1000; i < 2000; ++i)
 		{
 			fifo.Push(i);
 		}
 
-		fifo.PReset();
-
 		worker.request_stop();
 
 		if (worker.joinable())
 			worker.join();
+
+		fifo.PReset();
 	}
 
 	EDO_LOG("\n==========================================================================================================================================================\
@@ -65,13 +69,27 @@ int main()
 		
 		ThreadPoolSPSC pool;
 
+		std::this_thread::sleep_for(30ms);
+
+		pool.Join();
+
+		pool.Push([]() { EDO_LOG(ci++) });
+
+		pool.Join();
+		
+		pool.Push([]() { EDO_LOG(ci++) });
+		
+		std::this_thread::sleep_for(30ms);
+
+		pool.Join();
+
 		for (int i = 0; i < 1000; ++i)
 		{
 			pool.Push([]() { EDO_LOG(ci++) });
 		}
-
+		
 		pool.Join();
-
+		
 		for (int i = 0; i < 1000; ++i)
 		{
 			pool.Push([]() { EDO_LOG(ci++) });
