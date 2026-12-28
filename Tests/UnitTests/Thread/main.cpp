@@ -11,39 +11,53 @@ int main()
 {
 	edo::Debug::InitDefaultLogger();
 
-	if(false)
+	if(true)
 	{
 		static RingBufferSPSC<uint32_t> fifo;
-		static std::atomic<bool> bPushCompleted = false;
 
-		auto Consume = []() {
+		auto Consume = [](std::stop_token _st) {
+			uint64_t cache = intl::InvalidUI64;
+
 			while (true)
 			{
 				uint32_t i = uint32_t(-1);
-				bool bPopped = fifo.TryPop(i);
 
-				if (bPopped)
-				{
-					std::cout << i << std::endl;
-				}
-				else if (bPushCompleted)
-				{
+				fifo.Pop(i, _st, cache);
+
+				if (_st.stop_requested())
 					return;
-				}
+
+				EDO_LOG(i);
 			}
 		};
 
-		std::thread worker = std::thread(Consume);
+		std::jthread worker = std::jthread(Consume);
 
-		for (int i = 0; i < 10000; ++i)
+		for (int i = 0; i < 1000; ++i)
 		{
 			fifo.Push(i);
 		}
 
-		bPushCompleted = true;
+		fifo.PWaitEmpty();
+		fifo.PReset();
+
+		for (int i = 1000; i < 2000; ++i)
+		{
+			fifo.Push(i);
+		}
+
+		fifo.PReset();
+
+		worker.request_stop();
+
 		if (worker.joinable())
 			worker.join();
 	}
+
+	EDO_LOG("\n==========================================================================================================================================================\
+		\n==========================================================================================================================================================\
+		\n==========================================================================================================================================================\
+		\n==========================================================================================================================================================");
 
 	if(true)
 	{
@@ -53,7 +67,14 @@ int main()
 
 		for (int i = 0; i < 1000; ++i)
 		{
-			pool.Push([]() { std::cout << ci++ << std::endl; });
+			pool.Push([]() { EDO_LOG(ci++) });
+		}
+
+		pool.Join();
+
+		for (int i = 0; i < 1000; ++i)
+		{
+			pool.Push([]() { EDO_LOG(ci++) });
 		}
 	}
 
