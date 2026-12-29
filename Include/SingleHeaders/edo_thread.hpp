@@ -23,6 +23,7 @@
 #include <new>
 #include <utility>
 #include <optional>
+#include <vector>
 
 #include <thread>
 #include <atomic>
@@ -251,8 +252,6 @@ namespace edo::thread
 //{ Produce
 
 	private:
-		bool FindReservePushSlot(uint64_t& _pushIndex);
-
 		void PushImpl(std::optional<T>&& _opt);
 		bool TryPushImpl(std::optional<T>&& _opt);
 
@@ -713,6 +712,8 @@ namespace edo::thread
 			{
 				mObjects[index].reset();
 			}
+
+			mSlotStates[index].store(false, std::memory_order_release);
 		}
 	}
 
@@ -720,44 +721,31 @@ namespace edo::thread
 //{ Produce
 
 	template <typename T>
-	bool RingBufferSPMC<T>::FindReservePushSlot(uint64_t& _pushIndex)
-	{
-		uint64_t localIndex = _pushIndex;
-
-		while (!intl::IsFull(localIndex, mCachedPopIndex, capacity))
-		{
-			if (mSlotStates[localIndex % capacity].exchange(true) == false)
-			{
-				_pushIndex = localIndex;
-				return true;
-			}
-
-			++localIndex;
-		}
-
-		return false;
-	}
-
-
-	template <typename T>
 	void RingBufferSPMC<T>::PushImpl(std::optional<T>&& _opt)
 	{
 		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"Emplace()/Push() must be called from the Producer thread!");
 
-		uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
 		if (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
 		{
 			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
-		}
 
-		while (!FindReservePushSlot(pushIndex))
-		{
-			mPopCursor.wait(mCachedPopIndex, std::memory_order_acquire);
-			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+			while (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
+			{
+				mPopCursor.wait(mCachedPopIndex, std::memory_order_acquire);
+				mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+			}
 		}
 
 		const uint64_t index = pushIndex % capacity;
+
+		// Try reserve the slot if previously empty
+		while (mSlotStates[index].exchange(true) != false)
+		{
+			mSlotStates[index].wait(true, std::memory_order_acquire);
+		}
+
 		mObjects[index] = std::move(_opt);
 
 		mPushCursor.store(pushIndex + 1, std::memory_order_release);
@@ -769,19 +757,26 @@ namespace edo::thread
 	{
 		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"TryEmplace()/TryPush() must be called from the Producer thread!");
 		
-		uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
 		if (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
 		{
 			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+
+			if (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
+			{
+				return false;
+			}
 		}
 
-		if (!FindReservePushSlot(pushIndex))
+		const uint64_t index = pushIndex % capacity;
+
+		// Try reserve the slot if previously empty
+		if (mSlotStates[index].exchange(true) != false)
 		{
 			return false;
 		}
 
-		const uint64_t index = pushIndex % capacity;
 		mObjects[index] = std::move(_opt);
 
 		mPushCursor.store(pushIndex + 1, std::memory_order_release);
@@ -823,6 +818,7 @@ namespace edo::thread
 				mSlotStates[index].store(false, std::memory_order_release);
 
 				mPopCursor.notify_one();
+				mSlotStates[index].notify_one();
 
 				_cachedPushIndex = 0u;
 
@@ -839,6 +835,7 @@ namespace edo::thread
 				mSlotStates[index].store(false, std::memory_order_release);
 
 				mPopCursor.notify_one();
+				mSlotStates[index].notify_one();
 
 				return PopResult::ValidObj;
 			}
@@ -878,6 +875,7 @@ namespace edo::thread
 				mSlotStates[index].store(false);
 
 				mPopCursor.notify_one();
+				mSlotStates[index].notify_one();
 
 				_cachedPushIndex = 0u;
 
@@ -894,6 +892,7 @@ namespace edo::thread
 				mSlotStates[index].store(false, std::memory_order_release);
 
 				mPopCursor.notify_one();
+				mSlotStates[index].notify_one();
 
 				return PopResult::ValidObj;
 			}
@@ -917,6 +916,7 @@ namespace edo::thread
 	ThreadPoolSPMC::ThreadPoolSPMC(uint8_t _threadNum, uint64_t _ringSize) :
 		mJobs{ _ringSize }
 	{
+		EDO_ASSERT(_threadNum != 0, Edo.Thread.SPMCThreadPool, L"`_threadNum` must be greater than 0");
 		EDO_WARN(_threadNum > 1u, Edo.Thread.SPMCThreadPool, L"SPMC-ThreadPool with only 1 thread created: User SPSC instead!");
 
 		mWorkers.resize(_threadNum);
@@ -939,16 +939,30 @@ namespace edo::thread
 
 	void ThreadPoolSPMC::Join(bool _bRestart)
 	{
+		uint8_t activeThreadNum = 0u;
 		const uint8_t threadNum = uint8_t(mWorkers.size());
-
-		mJobs.PWaitEmpty(threadNum);
 
 		for (uint8_t i = 0; i < threadNum; ++i)
 		{
 			if (mWorkers[i].joinable())
 			{
+				++activeThreadNum;
+			}
+		}
+
+		EDO_WARN(activeThreadNum == threadNum, Edo.Thread.SPMC, L"Workers should be all active for proper Join()");
+
+		if (activeThreadNum != 0u)
+		{
+			mJobs.PWaitEmpty(activeThreadNum);
+
+			for (uint8_t i = 0; i < threadNum; ++i)
+			{
 				if (mWorkers[i].joinable())
-					mWorkers[i].join();
+				{
+					if (mWorkers[i].joinable())
+						mWorkers[i].join();
+				}
 			}
 		}
 
