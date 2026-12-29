@@ -58,6 +58,18 @@ namespace edo::thread
 
 	using Job = void(*)();
 
+	enum class PopResult
+	{
+		/// Worker should be stopped after user request or timeout.
+		WorkerStop = 0,
+
+		/// Pop could not retreive a valid object but worker should keep going
+		InvalidObj,
+
+		/// Popped a valid object to be processed
+		ValidObj,
+	};
+
 
 // ##############################################################
 // #				Single-Producer:Single-Consumer				#
@@ -147,17 +159,15 @@ namespace edo::thread
 		/**
 		* Pop an object from the ring.
 		* Causes Consumer-thread to wait if ring is empty.
-		* returns `false` on timeout and allow to stop the consumer-thread.
 		*/
-		bool Pop(T& _obj, uint64_t& _cachedPushIndex);
-		bool Pop(T& _obj) { uint64_t emptyCache = 0u; return Pop(_obj, emptyCache); }
+		PopResult Pop(T& _obj, uint64_t& _cachedPushIndex);
+		PopResult Pop(T& _obj) { uint64_t emptyCache = 0u; return Pop(_obj, emptyCache); }
 
 		/**
-		* Try Pop an object from the ring.
-		* returns `false` if the ring is empty.
+		* Try Pop an object from the ring instantly.
 		*/
-		bool TryPop(T& _obj, uint64_t& _cachedPushIndex);
-		bool TryPop(T& _obj) { uint64_t emptyCache = 0u; return TryPop(_obj, emptyCache); }
+		PopResult TryPop(T& _obj, uint64_t& _cachedPushIndex);
+		PopResult TryPop(T& _obj) { uint64_t emptyCache = 0u; return TryPop(_obj, emptyCache); }
 
 //}
 	};
@@ -172,18 +182,146 @@ namespace edo::thread
 	*/
 	class ThreadPoolSPSC
 	{
-		std::jthread mWorker;
+		std::thread mWorker;
 
 		RingBufferSPSC<Job> mJobs;
 
 		void StartWorker();
-		void StopWorker();
 
 		void WorkerUpdate();
 
 	public:
 		ThreadPoolSPSC(uint64_t _ringSize = 64u);
 		~ThreadPoolSPSC();
+
+		void Push(Job _job);
+
+		void Join(bool _bRestart = true);
+	};
+
+
+// ##############################################################
+// #				Single-Producer:Multiple-Consumer			#
+// ##############################################################
+
+// ##################################
+// #			RingBuffer			#
+// ##################################
+
+	/**
+	* Single-Producer:Multiple-Consumer RingBuffer class
+	*/
+	template<typename T>
+	class RingBufferSPMC
+	{
+		std::optional<T>* mObjects = nullptr;
+		std::atomic<bool>* mSlotStates = nullptr;
+
+		alignas(std::hardware_destructive_interference_size) std::atomic<uint64_t> mPushCursor = 0;
+		alignas(std::hardware_destructive_interference_size) std::atomic<uint64_t> mPopCursor = 0;
+
+		static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+		/// Exclusive to producer-thread
+		alignas(std::hardware_destructive_interference_size) uint64_t mCachedPopIndex = 0;
+
+#if EDO_CONFIG_DEBUG
+		const std::thread::id mProducerID;
+#endif
+
+	public:
+		const uint64_t capacity = 0;
+
+		RingBufferSPMC(uint64_t _capacity = 32u);
+		~RingBufferSPMC();
+
+
+		/**
+		* Producer-only: Waits until ring is empty.
+		*/
+		void PWaitEmpty(uint8_t _threadNum);
+
+		/**
+		* Producer-only: Reset the ring and destroy leftovers.
+		* Consumer-threads must all be stopped entirely.
+		*/
+		void PReset();
+
+
+//{ Produce
+
+	private:
+		bool FindReservePushSlot(uint64_t& _pushIndex);
+
+		void PushImpl(std::optional<T>&& _opt);
+		bool TryPushImpl(std::optional<T>&& _opt);
+
+	public:
+		/**
+		* Emplace an object into the ring buffer
+		* Causes producer thread to wait if the ring is full.
+		*/
+		template <typename... Args>
+		void Emplace(Args&&... _args) { PushImpl(std::optional<T>(std::in_place, std::forward<Args>(_args)...)); }
+
+		/**
+		* Try Emplace an object into the ring buffer
+		* returns `false` if the ring is full.
+		*/
+		template <typename... Args>
+		bool TryEmplace(Args&&... _args) { return TryPushImpl(std::optional<T>(std::in_place, std::forward<Args>(_args)...)); }
+
+
+		/// Push an object into the ring.
+		void Push(T&& _obj) { PushImpl(std::optional<T>(std::move(_obj))); }
+		void Push(const T& _obj) { PushImpl(std::optional<T>(_obj)); }
+
+		/// Try Push an object into the ring.
+		bool TryPush(T&& _obj) { return TryPushImpl(std::optional<T>(std::move(_obj))); }
+		bool TryPush(const T& _obj) { return TryPushImpl(std::optional<T>(_obj)); }
+
+//}
+
+
+//{ Consume
+
+		/**
+		* Pop an object from the ring.
+		* Causes Consumer-threads to wait if ring is empty.
+		*/
+		PopResult Pop(T& _obj, uint64_t& _cachedPushIndex);
+		PopResult Pop(T& _obj) { uint64_t emptyCache = 0u; return Pop(_obj, emptyCache); }
+
+		/**
+		* Try Pop an object from the ring instantly.
+		*/
+		PopResult TryPop(T& _obj, uint64_t& _cachedPushIndex);
+		PopResult TryPop(T& _obj) { uint64_t emptyCache = 0u; return TryPop(_obj, emptyCache); }
+
+//}
+	};
+
+
+// ##################################
+// #			ThreadPool			#
+// ##################################
+
+	/**
+	* Single-Producer:Multiple-Consumer Thread pool class
+	*/
+	class ThreadPoolSPMC
+	{
+		std::vector<std::thread> mWorkers;
+
+		RingBufferSPMC<Job> mJobs;
+
+		void StartWorkers();
+
+		void WorkerUpdate(uint8_t _wID);
+
+	public:
+		ThreadPoolSPMC(uint8_t _threadNum, uint64_t _ringSize = 64u);
+		~ThreadPoolSPMC();
 
 		void Push(Job _job);
 
@@ -346,7 +484,7 @@ namespace edo::thread
 //{ Consume
 
 	template <typename T>
-	bool RingBufferSPSC<T>::Pop(T& _obj, uint64_t& _cachedPushIndex)
+	PopResult RingBufferSPSC<T>::Pop(T& _obj, uint64_t& _cachedPushIndex)
 	{
 		const uint64_t popIndex = mPopCursor.load(std::memory_order_relaxed);
 
@@ -373,7 +511,7 @@ namespace edo::thread
 
 			_cachedPushIndex = 0u;
 
-			return false;
+			return PopResult::WorkerStop;
 		}
 
 		_obj = std::move(mObjects[index]).value();
@@ -382,11 +520,11 @@ namespace edo::thread
 		mPopCursor.store(popIndex + 1, std::memory_order_release);
 		mPopCursor.notify_one();
 
-		return true;
+		return PopResult::ValidObj;
 	}
 
 	template <typename T>
-	bool RingBufferSPSC<T>::TryPop(T& _obj, uint64_t& _cachedPushIndex)
+	PopResult RingBufferSPSC<T>::TryPop(T& _obj, uint64_t& _cachedPushIndex)
 	{
 		const uint64_t popIndex = mPopCursor.load(std::memory_order_relaxed);
 
@@ -396,7 +534,7 @@ namespace edo::thread
 
 			if (intl::IsEmpty(_cachedPushIndex, popIndex))
 			{
-				return false;
+				return PopResult::InvalidObj;
 			}
 		}
 
@@ -412,7 +550,7 @@ namespace edo::thread
 
 			_cachedPushIndex = 0u;
 
-			return false;
+			return PopResult::WorkerStop;
 		}
 
 		_obj = std::move(mObjects[index]).value();
@@ -421,7 +559,7 @@ namespace edo::thread
 		mPopCursor.store(popIndex + 1, std::memory_order_release);
 		mPopCursor.notify_one();
 
-		return true;
+		return PopResult::ValidObj;
 	}
 
 //}
@@ -474,21 +612,7 @@ namespace edo::thread
 	{
 		EDO_ASSERT(!mWorker.joinable(), Edo.Thread.SPSC, L"Worker must not already be started!");
 
-		mWorker = std::jthread(&ThreadPoolSPSC::WorkerUpdate, this);
-	}
-
-	void ThreadPoolSPSC::StopWorker()
-	{
-		if (mWorker.joinable())
-		{
-			mWorker.request_stop();
-
-			mWorker.join();
-		}
-		else
-		{
-			EDO_LOG(L"Worker must be started!", Warning, Edo.Thread.SPSC);
-		}
+		mWorker = std::thread(&ThreadPoolSPSC::WorkerUpdate, this);
 	}
 
 	void ThreadPoolSPSC::WorkerUpdate()
@@ -498,9 +622,372 @@ namespace edo::thread
 		/// Exclusive to consumer-thread
 		alignas(std::hardware_destructive_interference_size) uint64_t cachedPushIndex = 0u;
 
-		while (mJobs.Pop(job, cachedPushIndex))
+		PopResult result = PopResult::ValidObj;
+
+		while(result != PopResult::WorkerStop)
 		{
-			job();
+			result = mJobs.Pop(job, cachedPushIndex);
+
+			if (result == PopResult::ValidObj)
+			{
+				job();
+			}
+		}
+	}
+
+#endif // EDO_THREAD_IMPLEMENTATION
+
+
+// ##############################################################
+// #				Single-Producer:Multiple-Consumer			#
+// ##############################################################
+
+// ##################################
+// #			RingBuffer			#
+// ##################################
+
+	template <typename T>
+	RingBufferSPMC<T>::RingBufferSPMC(uint64_t _capacity) :
+#if EDO_CONFIG_DEBUG
+		mProducerID{ std::this_thread::get_id() },
+#endif
+		capacity{ _capacity }
+	{
+		EDO_ASSERT(capacity != 0, Edo.Thread.SPMC, L"Capacity must be greater than 0!");
+
+		mObjects = new std::optional<T>[capacity]();
+
+		mSlotStates = new std::atomic<bool>[capacity]();
+		for (uint64_t i = 0; i < capacity; ++i)
+		{
+			mSlotStates[i] = false;
+		}
+	}
+
+	template <typename T>
+	RingBufferSPMC<T>::~RingBufferSPMC()
+	{
+		PReset();
+
+		delete[] mSlotStates;
+		delete[] mObjects;
+	}
+
+
+	template <typename T>
+	void RingBufferSPMC<T>::PWaitEmpty(uint8_t _threadNum)
+	{
+		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"PWaitEmpty() must be called from the Producer thread!");
+
+		for (uint8_t i = 0; i < _threadNum; ++i)
+		{
+			PushImpl(std::optional<T>());
+		}
+
+		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
+
+		while (!intl::IsEmpty(pushIndex, popIndex))
+		{
+			mPopCursor.wait(popIndex, std::memory_order_acquire);
+			popIndex = mPopCursor.load(std::memory_order_acquire);
+		}
+	}
+
+	template <typename T>
+	void RingBufferSPMC<T>::PReset()
+	{
+		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"PReset() must be called from the Producer thread!");
+
+		const uint64_t pushIndex = mPushCursor.exchange(0u, std::memory_order_acquire);
+		const uint64_t popIndex = mPopCursor.exchange(0u, std::memory_order_acquire);
+		mCachedPopIndex = 0u;
+
+		// Destroy leftovers
+		const uint64_t count = pushIndex - popIndex;
+		for (uint64_t i = 0; i < count; ++i)
+		{
+			const uint64_t index = (popIndex + i) % capacity;
+
+			if (mObjects[index].has_value())
+			{
+				mObjects[index].reset();
+			}
+		}
+	}
+
+
+//{ Produce
+
+	template <typename T>
+	bool RingBufferSPMC<T>::FindReservePushSlot(uint64_t& _pushIndex)
+	{
+		uint64_t localIndex = _pushIndex;
+
+		while (!intl::IsFull(localIndex, mCachedPopIndex, capacity))
+		{
+			if (mSlotStates[localIndex % capacity].exchange(true) == false)
+			{
+				_pushIndex = localIndex;
+				return true;
+			}
+
+			++localIndex;
+		}
+
+		return false;
+	}
+
+
+	template <typename T>
+	void RingBufferSPMC<T>::PushImpl(std::optional<T>&& _opt)
+	{
+		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"Emplace()/Push() must be called from the Producer thread!");
+
+		uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+
+		if (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
+		{
+			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+		}
+
+		while (!FindReservePushSlot(pushIndex))
+		{
+			mPopCursor.wait(mCachedPopIndex, std::memory_order_acquire);
+			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+		}
+
+		const uint64_t index = pushIndex % capacity;
+		mObjects[index] = std::move(_opt);
+
+		mPushCursor.store(pushIndex + 1, std::memory_order_release);
+		mPushCursor.notify_one();
+	}
+
+	template <typename T>
+	bool RingBufferSPMC<T>::TryPushImpl(std::optional<T>&& _opt)
+	{
+		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"TryEmplace()/TryPush() must be called from the Producer thread!");
+		
+		uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+
+		if (intl::IsFull(pushIndex, mCachedPopIndex, capacity))
+		{
+			mCachedPopIndex = mPopCursor.load(std::memory_order_acquire);
+		}
+
+		if (!FindReservePushSlot(pushIndex))
+		{
+			return false;
+		}
+
+		const uint64_t index = pushIndex % capacity;
+		mObjects[index] = std::move(_opt);
+
+		mPushCursor.store(pushIndex + 1, std::memory_order_release);
+		mPushCursor.notify_one();
+
+		return true;
+	}
+
+//}
+
+
+//{ Consume
+
+	template <typename T>
+	PopResult RingBufferSPMC<T>::Pop(T& _obj, uint64_t& _cachedPushIndex)
+	{
+		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
+
+		if (_cachedPushIndex == 0u || intl::IsEmptyOrPopAhead(_cachedPushIndex, popIndex))
+		{
+			_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+
+			while (intl::IsEmpty(_cachedPushIndex, popIndex))
+			{
+				mPushCursor.wait(_cachedPushIndex, std::memory_order_acquire);
+				_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+			}
+		}
+
+
+		if (mPopCursor.compare_exchange_weak(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+		{
+			const uint64_t index = popIndex % capacity;
+
+			if (!mObjects[index].has_value())
+			{
+				// Consumer-thread timeout/requested to stop.
+
+				mSlotStates[index].store(false, std::memory_order_release);
+
+				mPopCursor.notify_one();
+
+				_cachedPushIndex = 0u;
+
+				return PopResult::WorkerStop;
+			}
+
+			const bool bState = mSlotStates[index].load(std::memory_order_acquire);
+
+			if (bState)
+			{
+				_obj = std::move(mObjects[index]).value();
+				mObjects[index].reset();
+
+				mSlotStates[index].store(false, std::memory_order_release);
+
+				mPopCursor.notify_one();
+
+				return PopResult::ValidObj;
+			}
+			else
+			{
+				mPopCursor.notify_one();
+			}
+		}
+
+		return PopResult::InvalidObj;
+	}
+
+	template <typename T>
+	PopResult RingBufferSPMC<T>::TryPop(T& _obj, uint64_t& _cachedPushIndex)
+	{
+		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
+
+		if (_cachedPushIndex == 0u || intl::IsEmptyOrPopAhead(_cachedPushIndex, popIndex))
+		{
+			_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+
+			if (intl::IsEmpty(_cachedPushIndex, popIndex))
+			{
+				return PopResult::InvalidObj;
+			}
+		}
+
+
+		if (mPopCursor.compare_exchange_weak(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+		{
+			const uint64_t index = popIndex % capacity;
+
+			if (!mObjects[index].has_value())
+			{
+				// Consumer-thread timeout/requested to stop.
+
+				mSlotStates[index].store(false);
+
+				mPopCursor.notify_one();
+
+				_cachedPushIndex = 0u;
+
+				return PopResult::WorkerStop;
+			}
+
+			const bool bState = mSlotStates[index].load(std::memory_order_acquire);
+
+			if (bState)
+			{
+				_obj = std::move(mObjects[index]).value();
+				mObjects[index].reset();
+
+				mSlotStates[index].store(false, std::memory_order_release);
+
+				mPopCursor.notify_one();
+
+				return PopResult::ValidObj;
+			}
+			else
+			{
+				mPopCursor.notify_one();
+			}
+		}
+
+		return PopResult::InvalidObj;
+	}
+
+//}
+
+#ifdef EDO_THREAD_IMPLEMENTATION
+
+// ##################################
+// #			ThreadPool			#
+// ##################################
+
+	ThreadPoolSPMC::ThreadPoolSPMC(uint8_t _threadNum, uint64_t _ringSize) :
+		mJobs{ _ringSize }
+	{
+		EDO_WARN(_threadNum > 1u, Edo.Thread.SPMCThreadPool, L"SPMC-ThreadPool with only 1 thread created: User SPSC instead!");
+
+		mWorkers.resize(_threadNum);
+		StartWorkers();
+	}
+
+	ThreadPoolSPMC::~ThreadPoolSPMC()
+	{
+		Join(false);
+	}
+
+
+	void ThreadPoolSPMC::Push(Job _job)
+	{
+		EDO_ASSERT(_job, Edo.Thread.SPMC, L"Can't add Nullptr job to the queue!");
+
+		mJobs.Push(_job);
+	}
+
+
+	void ThreadPoolSPMC::Join(bool _bRestart)
+	{
+		const uint8_t threadNum = uint8_t(mWorkers.size());
+
+		mJobs.PWaitEmpty(threadNum);
+
+		for (uint8_t i = 0; i < threadNum; ++i)
+		{
+			if (mWorkers[i].joinable())
+			{
+				if (mWorkers[i].joinable())
+					mWorkers[i].join();
+			}
+		}
+
+		if (_bRestart)
+		{
+			StartWorkers();
+		}
+	}
+
+
+	void ThreadPoolSPMC::StartWorkers()
+	{
+		for (uint8_t i = 0; i < uint8_t(mWorkers.size()); ++i)
+		{
+			EDO_ASSERT(!mWorkers[i].joinable(), Edo.Thread.SPSC, L"Worker must not already be started!");
+
+			mWorkers[i] = std::thread(&ThreadPoolSPMC::WorkerUpdate, this, i);
+		}
+	}
+
+	void ThreadPoolSPMC::WorkerUpdate(uint8_t _wID)
+	{
+		(void)_wID;
+
+		Job job = nullptr;
+
+		/// Exclusive to consumer-thread
+		alignas(std::hardware_destructive_interference_size) uint64_t cachedPushIndex = 0u;
+
+		PopResult result = PopResult::ValidObj;
+
+		while (result != PopResult::WorkerStop)
+		{
+			result = mJobs.Pop(job, cachedPushIndex);
+
+			if (result == PopResult::ValidObj)
+			{
+				job();
+			}
 		}
 	}
 
