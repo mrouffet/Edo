@@ -4,8 +4,8 @@
 
 file(GLOB_RECURSE EDO_UT_THREAD_SOURCES "*.cpp")
 
-add_executable(Edo_UT_Thread ${EDO_UT_THREAD_SOURCES})
+add_executable(Edo_UT_Thread "../main.cpp" ${EDO_UT_THREAD_SOURCES})
 
 target_link_libraries(Edo_UT_Thread
-	PRIVATE EdoBase
+	PRIVATE EdoBase GTest::gtest_main
 )
