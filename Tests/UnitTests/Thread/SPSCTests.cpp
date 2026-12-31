@@ -33,7 +33,7 @@ namespace edo::UT::Thread
 			fifo.Push(i);
 		}
 
-		fifo.PWaitEmpty();
+		fifo.WaitEmpty();
 
 		for (int i = 500; i < 1000; ++i)
 		{
@@ -45,7 +45,7 @@ namespace edo::UT::Thread
 		if (worker.joinable())
 			worker.join();
 
-		fifo.PReset();
+		fifo.Reset();
 	}
 
 

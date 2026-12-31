@@ -105,21 +105,23 @@ namespace edo::thread
 
 
 		/**
-		* Producer-only: Waits until ring is empty.
+		* Waits until ring is empty.
+		* Producer-only
 		*/
-		void PWaitEmpty();
+		void WaitEmpty();
 
 		/**
-		* Producer-only: Reset the ring and destroy leftovers.
+		* Reset the ring and destroy leftovers.
 		* Consumer-thread must be stopped entirely.
+		* Producer-only
 		*/
-		void PReset();
+		void Reset();
 
 
 //{ Produce
 
 	private:
-		void PushImpl(std::optional<T>&& _opt);
+		uint64_t PushImpl(std::optional<T>&& _opt);
 		bool TryPushImpl(std::optional<T>&& _opt);
 
 	public:
@@ -131,7 +133,7 @@ namespace edo::thread
 		void Emplace(Args&&... _args) { PushImpl(std::optional<T>(std::in_place, std::forward<Args>(_args)...)); }
 
 		/**
-		* Try Emplace an object into the ring buffer
+		* Try Emplace an object into the ring buffer instantly.
 		* returns `false` if the ring is full.
 		*/
 		template <typename... Args>
@@ -232,21 +234,23 @@ namespace edo::thread
 
 
 		/**
-		* Producer-only: Waits until ring is empty.
+		* Waits until ring is empty.
+		* Producer-only
 		*/
-		void PWaitEmpty(uint8_t _threadNum);
+		void WaitEmpty(uint8_t _threadNum);
 
 		/**
-		* Producer-only: Reset the ring and destroy leftovers.
+		* Reset the ring and destroy leftovers.
 		* Consumer-threads must all be stopped entirely.
+		* Producer-only
 		*/
-		void PReset();
+		void Reset();
 
 
 //{ Produce
 
 	private:
-		void PushImpl(std::optional<T>&& _opt);
+		uint64_t PushImpl(std::optional<T>&& _opt);
 		bool TryPushImpl(std::optional<T>&& _opt);
 
 	public:
@@ -258,7 +262,7 @@ namespace edo::thread
 		void Emplace(Args&&... _args) { PushImpl(std::optional<T>(std::in_place, std::forward<Args>(_args)...)); }
 
 		/**
-		* Try Emplace an object into the ring buffer
+		* Try Emplace an object into the ring buffer instantly.
 		* returns `false` if the ring is full.
 		*/
 		template <typename... Args>
@@ -371,20 +375,18 @@ namespace edo::thread
 	template <typename T>
 	RingBufferSPSC<T>::~RingBufferSPSC()
 	{
-		PReset();
+		Reset();
 
 		delete[] mObjects;
 	}
 
 
 	template <typename T>
-	void RingBufferSPSC<T>::PWaitEmpty()
+	void RingBufferSPSC<T>::WaitEmpty()
 	{
 		assert(std::this_thread::get_id() == mProducerID && "SPSC-WaitEmpty() must be called from the Producer thread!");
 
-		PushImpl(std::optional<T>());
-
-		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
+		const uint64_t pushIndex = PushImpl(std::optional<T>()) + 1;
 		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
 
 		while (!intl::IsEmpty(pushIndex, popIndex))
@@ -395,7 +397,7 @@ namespace edo::thread
 	}
 
 	template <typename T>
-	void RingBufferSPSC<T>::PReset()
+	void RingBufferSPSC<T>::Reset()
 	{
 		assert(std::this_thread::get_id() == mProducerID && "SPSC-Reset() must be called from the Producer thread!");
 
@@ -421,7 +423,7 @@ namespace edo::thread
 //{ Produce
 
 	template <typename T>
-	void RingBufferSPSC<T>::PushImpl(std::optional<T>&& _opt)
+	uint64_t RingBufferSPSC<T>::PushImpl(std::optional<T>&& _opt)
 	{
 		assert(std::this_thread::get_id() == mProducerID && L"SPSC-Emplace()/Push() must be called from the Producer thread!");
 
@@ -443,6 +445,8 @@ namespace edo::thread
 
 		mPushCursor.store(pushIndex + 1, std::memory_order_release);
 		mPushCursor.notify_one();
+
+		return pushIndex;
 	}
 
 	template <typename T>
@@ -586,7 +590,7 @@ namespace edo::thread
 	{
 		if (mWorker.joinable())
 		{
-			mJobs.PWaitEmpty();
+			mJobs.WaitEmpty();
 
 			if (mWorker.joinable())
 				mWorker.join();
@@ -658,7 +662,7 @@ namespace edo::thread
 	template <typename T>
 	RingBufferSPMC<T>::~RingBufferSPMC()
 	{
-		PReset();
+		Reset();
 
 		delete[] mSlotStates;
 		delete[] mObjects;
@@ -666,18 +670,18 @@ namespace edo::thread
 
 
 	template <typename T>
-	void RingBufferSPMC<T>::PWaitEmpty(uint8_t _threadNum)
+	void RingBufferSPMC<T>::WaitEmpty(uint8_t _threadNum)
 	{
 		assert(std::this_thread::get_id() == mProducerID && "SPMC-WaitEmpty() must be called from the Producer thread!");
 		assert(_threadNum != 0 && "Invalid SPMC-WaitEmpty() on 0 threads.");
 
+		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
+		uint64_t pushIndex = popIndex;
+
 		for (uint8_t i = 0; i < _threadNum; ++i)
 		{
-			PushImpl(std::optional<T>());
+			pushIndex = PushImpl(std::optional<T>()) + 1;
 		}
-
-		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
-		uint64_t popIndex = mPopCursor.load(std::memory_order_acquire);
 
 		while (!intl::IsEmpty(pushIndex, popIndex))
 		{
@@ -687,7 +691,7 @@ namespace edo::thread
 	}
 
 	template <typename T>
-	void RingBufferSPMC<T>::PReset()
+	void RingBufferSPMC<T>::Reset()
 	{
 		assert(std::this_thread::get_id() == mProducerID && "SPMC-Reset() must be called from the Producer thread!");
 
@@ -714,7 +718,7 @@ namespace edo::thread
 //{ Produce
 
 	template <typename T>
-	void RingBufferSPMC<T>::PushImpl(std::optional<T>&& _opt)
+	uint64_t RingBufferSPMC<T>::PushImpl(std::optional<T>&& _opt)
 	{
 		assert(std::this_thread::get_id() == mProducerID && "SPMC-Emplace()/Push() must be called from the Producer thread!");
 
@@ -743,6 +747,8 @@ namespace edo::thread
 
 		mPushCursor.store(pushIndex + 1, std::memory_order_release);
 		mPushCursor.notify_one();
+
+		return pushIndex;
 	}
 
 	template <typename T>
@@ -934,7 +940,7 @@ namespace edo::thread
 
 		if (activeThreadNum != 0u)
 		{
-			mJobs.PWaitEmpty(activeThreadNum);
+			mJobs.WaitEmpty(activeThreadNum);
 
 			for (uint8_t i = 0; i < threadNum; ++i)
 			{
