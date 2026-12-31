@@ -30,12 +30,13 @@
 #include <atomic>
 #include <shared_mutex>
 
-
-#if !defined(NDEBUG) || defined(_DEBUG)
-	/// Edo Debug preprocessor.
-	#define EDO_CONFIG_DEBUG 1
-#else
-	#define EDO_CONFIG_DEBUG 0
+#if !defined(EDO_CONFIG_DEBUG)
+	#if !defined(NDEBUG) || defined(_DEBUG)
+		/// Edo Debug preprocessor.
+		#define EDO_CONFIG_DEBUG 1
+	#else
+		#define EDO_CONFIG_DEBUG 0
+	#endif
 #endif
 
 #if _MSC_VER

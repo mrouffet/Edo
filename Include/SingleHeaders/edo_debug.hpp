@@ -53,6 +53,11 @@
 	#define EDO_DEBUG_PLTF_WIN 0
 #endif
 
+// Edo Thread Module
+#if __has_include(<edo_thread.hpp>)
+	#include <edo_thread.hpp>
+#endif
+
 namespace edo
 {
 // ##############################################################
@@ -968,6 +973,7 @@ namespace edo
 // #		Logger-Thread			#
 // ##################################
 
+#if __has_include(<edo_thread.hpp>)
 	/**
 	*	\brief Multithread logger class.
 	* 
@@ -976,7 +982,23 @@ namespace edo
 	*/
 	class LoggerThread : public ALoggerBase
 	{
+		/**
+		* \brief Current registered frame number.
+		* Use IncrementFrameNum() or EDO_LOG_END_OF_FRAME() at the end of the frame to track frame number.
+		*/
+		std::atomic<uint32_t> mFrameNum = 0u;
+
+	public:
+
+//{ Frame Num
+
+		void IncrementFrameNum() override final;
+
+		uint32_t GetFrameNum() const override final;
+
+//}
 	};
+#endif
 
 
 // ##############################################################
@@ -1932,6 +1954,25 @@ namespace edo
 	}
 
 
+// ##################################
+// #		Logger-Thread			#
+// ##################################
+
+#if __has_include(<edo_thread.hpp>)
+
+	void LoggerThread::IncrementFrameNum()
+	{
+		mFrameNum = (mFrameNum + 1) % 10000;
+	}
+
+	uint32_t LoggerThread::GetFrameNum() const
+	{
+		return mFrameNum;
+	}
+
+#endif
+
+
 // ##############################################################
 // #						Instance							#
 // ##############################################################
@@ -1959,17 +2000,19 @@ namespace edo
 			edo::Debug::logger = &defaultLogger;
 		}
 
+#if __has_include(<edo_thread.hpp>)
+
 		void InitDefaultLoggerThread()
 		{
-			// TODO
+			static LoggerThread defaultLoggerThread;
 
-			//static LoggerThread defaultLoggerThread;
+			defaultLoggerThread.CreateSteam<ConsoleLogStream>();
+			defaultLoggerThread.CreateSteam<FileLogStream>();
 
-			//defaultLoggerThread.CreateSteam<ConsoleLogStream>();
-			//defaultLoggerThread.CreateSteam<FileLogStream>();
-
-			//edo::Debug::logger = &defaultLoggerThread;
+			edo::Debug::logger = &defaultLoggerThread;
 		}
+
+#endif
 	}
 
 #endif // EDO_DEBUG_IMPLEMENTATION
