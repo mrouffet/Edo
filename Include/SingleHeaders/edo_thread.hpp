@@ -59,16 +59,19 @@ namespace edo::thread
 
 	using Job = void(*)();
 
-	enum class PopResult
+	enum class PopResult : int32_t
 	{
-		/// Worker should be stopped after user request or timeout.
-		WorkerStop = 0,
+		/**
+		* Popped a "Timeout object" from the ring buffer to due to Producer requesting Consumer-thread to stop any pending wait.
+		* Worker should be stopped.
+		*/
+		Timeout = -1,
 
 		/// Pop could not retreive a valid object but worker should keep going
-		InvalidObj,
+		Failure = 0,
 
 		/// Popped a valid object to be processed
-		ValidObj,
+		Success = 1,
 	};
 
 
@@ -510,7 +513,7 @@ namespace edo::thread
 
 			_cachedPushIndex = 0u;
 
-			return PopResult::WorkerStop;
+			return PopResult::Timeout;
 		}
 
 		_obj = std::move(mObjects[index]).value();
@@ -519,7 +522,7 @@ namespace edo::thread
 		mPopCursor.store(popIndex + 1, std::memory_order_release);
 		mPopCursor.notify_one();
 
-		return PopResult::ValidObj;
+		return PopResult::Success;
 	}
 
 	template <typename T>
@@ -533,7 +536,7 @@ namespace edo::thread
 
 			if (intl::IsEmpty(_cachedPushIndex, popIndex))
 			{
-				return PopResult::InvalidObj;
+				return PopResult::Failure;
 			}
 		}
 
@@ -549,7 +552,7 @@ namespace edo::thread
 
 			_cachedPushIndex = 0u;
 
-			return PopResult::WorkerStop;
+			return PopResult::Timeout;
 		}
 
 		_obj = std::move(mObjects[index]).value();
@@ -558,7 +561,7 @@ namespace edo::thread
 		mPopCursor.store(popIndex + 1, std::memory_order_release);
 		mPopCursor.notify_one();
 
-		return PopResult::ValidObj;
+		return PopResult::Success;
 	}
 
 //}
@@ -621,13 +624,13 @@ namespace edo::thread
 		/// Exclusive to consumer-thread
 		alignas(std::hardware_destructive_interference_size) uint64_t cachedPushIndex = 0u;
 
-		PopResult result = PopResult::ValidObj;
+		PopResult result = PopResult::Success;
 
-		while(result != PopResult::WorkerStop)
+		while(result != PopResult::Timeout)
 		{
 			result = mJobs.Pop(job, cachedPushIndex);
 
-			if (result == PopResult::ValidObj)
+			if (result == PopResult::Success)
 			{
 				job();
 			}
@@ -798,54 +801,55 @@ namespace edo::thread
 		if (_cachedPushIndex == 0u || intl::IsEmptyOrPopAhead(_cachedPushIndex, popIndex))
 		{
 			_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
+		}
 
-			while (intl::IsEmpty(_cachedPushIndex, popIndex))
+		do
+		{
+			if (intl::IsEmptyOrPopAhead(_cachedPushIndex, popIndex))
 			{
 				mPushCursor.wait(_cachedPushIndex, std::memory_order_acquire);
 				_cachedPushIndex = mPushCursor.load(std::memory_order_acquire);
 			}
-		}
+		} while (!mPopCursor.compare_exchange_weak(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire));
 
+		const uint64_t index = popIndex % capacity;
 
-		if (mPopCursor.compare_exchange_weak(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+		if (!mObjects[index].has_value())
 		{
-			const uint64_t index = popIndex % capacity;
+			// Consumer-thread timeout/requested to stop.
 
-			if (!mObjects[index].has_value())
-			{
-				// Consumer-thread timeout/requested to stop.
+			mSlotStates[index].store(false, std::memory_order_release);
 
-				mSlotStates[index].store(false, std::memory_order_release);
+			mPopCursor.notify_one();
+			mSlotStates[index].notify_one();
 
-				mPopCursor.notify_one();
-				mSlotStates[index].notify_one();
+			_cachedPushIndex = 0u;
 
-				_cachedPushIndex = 0u;
-
-				return PopResult::WorkerStop;
-			}
-
-			const bool bState = mSlotStates[index].load(std::memory_order_acquire);
-
-			if (bState)
-			{
-				_obj = std::move(mObjects[index]).value();
-				mObjects[index].reset();
-
-				mSlotStates[index].store(false, std::memory_order_release);
-
-				mPopCursor.notify_one();
-				mSlotStates[index].notify_one();
-
-				return PopResult::ValidObj;
-			}
-			else
-			{
-				mPopCursor.notify_one();
-			}
+			return PopResult::Timeout;
 		}
 
-		return PopResult::InvalidObj;
+#if EDO_CONFIG_DEBUG
+		// SlotState and PopCursor out-of-sync: should never happen.
+
+		const bool bState = mSlotStates[index].load(std::memory_order_acquire);
+
+		if (!bState)
+		{
+			mPopCursor.notify_one();
+
+			return PopResult::Failure;
+		}
+#endif // EDO_CONFIG_DEBUG
+
+		_obj = std::move(mObjects[index]).value();
+		mObjects[index].reset();
+
+		mSlotStates[index].store(false, std::memory_order_release);
+
+		mPopCursor.notify_one();
+		mSlotStates[index].notify_one();
+
+		return PopResult::Success;
 	}
 
 	template <typename T>
@@ -859,50 +863,54 @@ namespace edo::thread
 
 			if (intl::IsEmpty(_cachedPushIndex, popIndex))
 			{
-				return PopResult::InvalidObj;
+				return PopResult::Failure;
 			}
 		}
 
-
-		if (mPopCursor.compare_exchange_weak(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+		// Try get pop index
+		if (!mPopCursor.compare_exchange_strong(popIndex, popIndex + 1, std::memory_order_acq_rel, std::memory_order_acquire))
 		{
-			const uint64_t index = popIndex % capacity;
-
-			if (!mObjects[index].has_value())
-			{
-				// Consumer-thread timeout/requested to stop.
-
-				mSlotStates[index].store(false);
-
-				mPopCursor.notify_one();
-				mSlotStates[index].notify_one();
-
-				_cachedPushIndex = 0u;
-
-				return PopResult::WorkerStop;
-			}
-
-			const bool bState = mSlotStates[index].load(std::memory_order_acquire);
-
-			if (bState)
-			{
-				_obj = std::move(mObjects[index]).value();
-				mObjects[index].reset();
-
-				mSlotStates[index].store(false, std::memory_order_release);
-
-				mPopCursor.notify_one();
-				mSlotStates[index].notify_one();
-
-				return PopResult::ValidObj;
-			}
-			else
-			{
-				mPopCursor.notify_one();
-			}
+			return PopResult::Failure;
 		}
 
-		return PopResult::InvalidObj;
+		const uint64_t index = popIndex % capacity;
+
+		if (!mObjects[index].has_value())
+		{
+			// Consumer-thread timeout/requested to stop.
+
+			mSlotStates[index].store(false);
+
+			mPopCursor.notify_one();
+			mSlotStates[index].notify_one();
+
+			_cachedPushIndex = 0u;
+
+			return PopResult::Timeout;
+		}
+
+#if EDO_CONFIG_DEBUG
+		// SlotState and PopCursor out-of-sync: should never happen.
+
+		const bool bState = mSlotStates[index].load(std::memory_order_acquire);
+
+		if (!bState)
+		{
+			mPopCursor.notify_one();
+
+			return PopResult::Failure;
+		}
+#endif // EDO_CONFIG_DEBUG
+
+		_obj = std::move(mObjects[index]).value();
+		mObjects[index].reset();
+
+		mSlotStates[index].store(false, std::memory_order_release);
+
+		mPopCursor.notify_one();
+		mSlotStates[index].notify_one();
+
+		return PopResult::Success;
 	}
 
 //}
@@ -992,13 +1000,13 @@ namespace edo::thread
 		/// Exclusive to consumer-thread
 		alignas(std::hardware_destructive_interference_size) uint64_t cachedPushIndex = 0u;
 
-		PopResult result = PopResult::ValidObj;
+		PopResult result = PopResult::Success;
 
-		while (result != PopResult::WorkerStop)
+		while (result != PopResult::Timeout)
 		{
 			result = mJobs.Pop(job, cachedPushIndex);
 
-			if (result == PopResult::ValidObj)
+			if (result == PopResult::Success)
 			{
 				job();
 			}

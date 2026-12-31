@@ -15,7 +15,7 @@ namespace edo::UT::Thread
 			{
 				uint32_t i = uint32_t(-1);
 
-				if (fifo.TryPop(i, cache) == PopResult::ValidObj)
+				if (fifo.TryPop(i, cache) == PopResult::Success)
 				{
 					RandSleep(1u);
 				}
