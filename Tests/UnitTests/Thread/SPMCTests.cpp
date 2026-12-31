@@ -2,8 +2,11 @@
 
 #include "CommonTests.hpp"
 
+#define TEST_ENABLED 1
+
 namespace edo::UT::Thread
 {
+#if TEST_ENABLED
 	TEST(ThreadSPMCTests, RingBuffer)
 	{
 		constexpr uint8_t threadNum = 2u;
@@ -88,4 +91,5 @@ namespace edo::UT::Thread
 			}
 		}
 	}
+#endif
 }

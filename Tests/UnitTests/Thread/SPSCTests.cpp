@@ -2,8 +2,11 @@
 
 #include "CommonTests.hpp"
 
+#define TEST_ENABLED 1
+
 namespace edo::UT::Thread
 {
+#if TEST_ENABLED
 	TEST(ThreadSPSCTests, RingBuffer)
 	{
 		RingBufferSPSC<uint32_t> fifo;
@@ -81,4 +84,5 @@ namespace edo::UT::Thread
 			}
 		}
 	}
+#endif
 }
