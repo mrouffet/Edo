@@ -19,6 +19,7 @@
 #define EDO_SH_THREAD_GUARD
 
 #include <cstdint>
+#include <cassert>
 
 #include <new>
 #include <utility>
@@ -28,22 +29,12 @@
 #include <thread>
 #include <atomic>
 
-// Edo Debug Module
-#if __has_include(<edo_debug.hpp>)
-	#include <edo_debug.hpp>
-#else
-	#if !defined(NDEBUG) || defined(_DEBUG)
-		/// Edo Debug preprocessor.
-		#define EDO_CONFIG_DEBUG 1
-	#else
-		#define EDO_CONFIG_DEBUG 0
-	#endif
 
-	#define EDO_LOG(...) {}
-	#define EDO_WARN(...) {}
-	#define EDO_ERROR(...) {}
-	#define EDO_ASSERT(...) {}
-	#define EDO_THROW(...) {}
+#if !defined(NDEBUG) || defined(_DEBUG)
+	/// Edo Debug preprocessor.
+	#define EDO_CONFIG_DEBUG 1
+#else
+	#define EDO_CONFIG_DEBUG 0
 #endif
 
 #if _MSC_VER
@@ -372,7 +363,7 @@ namespace edo::thread
 #endif
 		capacity{ _capacity }
 	{
-		EDO_ASSERT(capacity != 0, Edo.Thread.SPSC, L"Capacity must be greater than 0!");
+		assert(capacity != 0 && "Capacity must be greater than 0!");
 
 		mObjects = new std::optional<T>[capacity]();
 	}
@@ -389,7 +380,7 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPSC<T>::PWaitEmpty()
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"PWaitEmpty() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPSC-WaitEmpty() must be called from the Producer thread!");
 
 		PushImpl(std::optional<T>());
 
@@ -406,7 +397,7 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPSC<T>::PReset()
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"PReset() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPSC-Reset() must be called from the Producer thread!");
 
 		const uint64_t pushIndex = mPushCursor.exchange(0u, std::memory_order_acquire);
 		const uint64_t popIndex = mPopCursor.exchange(0u, std::memory_order_acquire);
@@ -432,7 +423,7 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPSC<T>::PushImpl(std::optional<T>&& _opt)
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"Emplace()/Push() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && L"SPSC-Emplace()/Push() must be called from the Producer thread!");
 
 		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
@@ -457,7 +448,7 @@ namespace edo::thread
 	template <typename T>
 	bool RingBufferSPSC<T>::TryPushImpl(std::optional<T>&& _opt)
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"TryEmplace()/TryPush() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && L"SPSC-TryEmplace()/TryPush() must be called from the Producer thread!");
 		
 		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
@@ -587,8 +578,6 @@ namespace edo::thread
 
 	void ThreadPoolSPSC::Push(Job _job)
 	{
-		EDO_ASSERT(_job, Edo.Thread.SPSC, L"Can't add Nullptr job to the queue!");
-
 		mJobs.Push(_job);
 	}
 
@@ -612,7 +601,7 @@ namespace edo::thread
 
 	void ThreadPoolSPSC::StartWorker()
 	{
-		EDO_ASSERT(!mWorker.joinable(), Edo.Thread.SPSC, L"Worker must not already be started!");
+		assert(!mWorker.joinable() && "Worker must not already be started!");
 
 		mWorker = std::thread(&ThreadPoolSPSC::WorkerUpdate, this);
 	}
@@ -630,7 +619,7 @@ namespace edo::thread
 		{
 			result = mJobs.Pop(job, cachedPushIndex);
 
-			if (result == PopResult::Success)
+			if (result == PopResult::Success && job)
 			{
 				job();
 			}
@@ -655,7 +644,7 @@ namespace edo::thread
 #endif
 		capacity{ _capacity }
 	{
-		EDO_ASSERT(capacity != 0, Edo.Thread.SPMC, L"Capacity must be greater than 0!");
+		assert(capacity != 0 && L"Capacity must be greater than 0!");
 
 		mObjects = new std::optional<T>[capacity]();
 
@@ -679,7 +668,8 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPMC<T>::PWaitEmpty(uint8_t _threadNum)
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPSC, L"PWaitEmpty() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPMC-WaitEmpty() must be called from the Producer thread!");
+		assert(_threadNum != 0 && "Invalid SPMC-WaitEmpty() on 0 threads.");
 
 		for (uint8_t i = 0; i < _threadNum; ++i)
 		{
@@ -699,7 +689,7 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPMC<T>::PReset()
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"PReset() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPMC-Reset() must be called from the Producer thread!");
 
 		const uint64_t pushIndex = mPushCursor.exchange(0u, std::memory_order_acquire);
 		const uint64_t popIndex = mPopCursor.exchange(0u, std::memory_order_acquire);
@@ -726,7 +716,7 @@ namespace edo::thread
 	template <typename T>
 	void RingBufferSPMC<T>::PushImpl(std::optional<T>&& _opt)
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"Emplace()/Push() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPMC-Emplace()/Push() must be called from the Producer thread!");
 
 		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
@@ -758,7 +748,7 @@ namespace edo::thread
 	template <typename T>
 	bool RingBufferSPMC<T>::TryPushImpl(std::optional<T>&& _opt)
 	{
-		EDO_ASSERT(std::this_thread::get_id() == mProducerID, Edo.Thread.SPMC, L"TryEmplace()/TryPush() must be called from the Producer thread!");
+		assert(std::this_thread::get_id() == mProducerID && "SPMC-TryEmplace()/TryPush() must be called from the Producer thread!");
 		
 		const uint64_t pushIndex = mPushCursor.load(std::memory_order_relaxed);
 
@@ -829,16 +819,8 @@ namespace edo::thread
 		}
 
 #if EDO_CONFIG_DEBUG
-		// SlotState and PopCursor out-of-sync: should never happen.
-
 		const bool bState = mSlotStates[index].load(std::memory_order_acquire);
-
-		if (!bState)
-		{
-			mPopCursor.notify_one();
-
-			return PopResult::Failure;
-		}
+		assert(bState && "SPMC- SlotState and PopCursor out-of-sync: should never happen.");
 #endif // EDO_CONFIG_DEBUG
 
 		_obj = std::move(mObjects[index]).value();
@@ -890,16 +872,8 @@ namespace edo::thread
 		}
 
 #if EDO_CONFIG_DEBUG
-		// SlotState and PopCursor out-of-sync: should never happen.
-
 		const bool bState = mSlotStates[index].load(std::memory_order_acquire);
-
-		if (!bState)
-		{
-			mPopCursor.notify_one();
-
-			return PopResult::Failure;
-		}
+		assert(bState && "SPMC- SlotState and PopCursor out-of-sync: should never happen.");
 #endif // EDO_CONFIG_DEBUG
 
 		_obj = std::move(mObjects[index]).value();
@@ -924,8 +898,8 @@ namespace edo::thread
 	ThreadPoolSPMC::ThreadPoolSPMC(uint8_t _threadNum, uint64_t _ringSize) :
 		mJobs{ _ringSize }
 	{
-		EDO_ASSERT(_threadNum != 0, Edo.Thread.SPMCThreadPool, L"`_threadNum` must be greater than 0");
-		EDO_WARN(_threadNum > 1u, Edo.Thread.SPMCThreadPool, L"SPMC-ThreadPool with only 1 thread created: User SPSC instead!");
+		assert(_threadNum != 0 && "Input `_threadNum` must be greater than 0");
+		//EDO_WARN(_threadNum > 1u, Edo.Thread.SPMCThreadPool, L"SPMC-ThreadPool with only 1 thread created: User SPSC instead!");
 
 		mWorkers.resize(_threadNum);
 		StartWorkers();
@@ -939,8 +913,6 @@ namespace edo::thread
 
 	void ThreadPoolSPMC::Push(Job _job)
 	{
-		EDO_ASSERT(_job, Edo.Thread.SPMC, L"Can't add Nullptr job to the queue!");
-
 		mJobs.Push(_job);
 	}
 
@@ -958,7 +930,7 @@ namespace edo::thread
 			}
 		}
 
-		EDO_WARN(activeThreadNum == threadNum, Edo.Thread.SPMC, L"Workers should be all active for proper Join()");
+		//EDO_WARN(activeThreadNum == threadNum, Edo.Thread.SPMC, L"Workers should be all active for proper Join()");
 
 		if (activeThreadNum != 0u)
 		{
@@ -985,7 +957,7 @@ namespace edo::thread
 	{
 		for (uint8_t i = 0; i < uint8_t(mWorkers.size()); ++i)
 		{
-			EDO_ASSERT(!mWorkers[i].joinable(), Edo.Thread.SPSC, L"Worker must not already be started!");
+			assert(!mWorkers[i].joinable() && "Worker must not already be started!");
 
 			mWorkers[i] = std::thread(&ThreadPoolSPMC::WorkerUpdate, this, i);
 		}
@@ -1006,7 +978,10 @@ namespace edo::thread
 		{
 			result = mJobs.Pop(job, cachedPushIndex);
 
-			if (result == PopResult::Success)
+			if (result == PopResult::Success && job)
+			{
+				job();
+			}
 			{
 				job();
 			}
