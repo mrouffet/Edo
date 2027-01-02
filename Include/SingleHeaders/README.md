@@ -159,6 +159,21 @@ ev -= &Foo;
 
 ## edo_thread.hpp
 
+_edo_thread.hpp_ offers a collection of tools for **multithreading** programming.
+
+### [Producer-Consumer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#producer-consumer) Design
+
+- [RingBuffer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#ringbuffer): _lock-free_ **FIFO buffer** to manage data
+- [ThreadPool](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#threadpool): _lock-free_ **Job-system** with managed worker threads.
+
+All Producer-Consumer classes are **implemented** and optimized for **each complexity** case:\
+\- `SPSC` [Single-Producer:Single-Consumer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#single-producersingle-consumer-spsc)\
+\- `SPMC` [Single-Producer:Multiple-Consumer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#single-producermultiple-consumer-spmc)\
+\- `MPSC` [Multiple-Producer:Single-Consumer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#multiple-producersingle-consumer-mpsc)\
+\- `MPMC` [Multiple-Producer:Multiple-Consumer](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp#multiple-producermultiple-consumer-mcmc)
+
+See [Wiki](https://github.com/mrouffet/Edo/wiki/edo_thread.hpp) and [Doc](https://mrouffet.github.io/edo/edo_thread.hpp) for advanced details.
+
 
 ## edo_rhi.hpp
 
